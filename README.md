@@ -47,12 +47,15 @@ The most important thing to understand is this: **the mod does not steer.** The 
 
 ## Installing
 
-1. Close the game.
-2. Open the `bin\plugins` folder of Larp More Better.
-3. Delete any older copy of this mod. Two copies must not run together.
-4. Copy `AutoDriveUnlocked.asi` into that folder.
-5. Check that `ViceHook.dll` and `vise_core.dll` are in the `bin` folder, one level up.
-6. Start the game. The message **"Auto Drive Unlocked 1.0.0 is on"** means it is working.
+**You don't need to build anything.** The finished mod is a single file, `AutoDriveUnlocked.asi`.
+
+1. Download `AutoDriveUnlocked-1.0.0.zip` from the [Releases page](https://github.com/EraSoftware/AutoDriveUnlocked/releases) and unzip it. The green **Code** button only gives you the source code, not the finished mod.
+2. Close the game.
+3. Open the `bin\plugins` folder of Larp More Better.
+4. Delete any older copy of this mod. Two copies must not run together.
+5. Drag `AutoDriveUnlocked.asi` into that folder.
+6. Check that `ViceHook.dll` and `vise_core.dll` are in the `bin` folder, one level up.
+7. Start the game. The message **"Auto Drive Unlocked 1.0.0 is on"** means it is working.
 
 **Recommended:** use the game's own auto-drive in the cinematic camera once, for about a minute at each of its three speeds. The mod watches and learns how fast each speed should be.
 
@@ -216,6 +219,8 @@ When reporting a problem, include `AutoDriveUnlocked.log` and, if you can, `Auto
 Close the game, then delete `AutoDriveUnlocked.asi`, `.log` and `.ini`, along with `AutoDriveDrives.csv` and `AutoDriveDrives.old.csv`.
 
 ## For developers
+
+You only need this section if you want to read, change or build the code yourself. The full source is at [github.com/EraSoftware/AutoDriveUnlocked](https://github.com/EraSoftware/AutoDriveUnlocked).
 
 The mod is written in C++17.
 
