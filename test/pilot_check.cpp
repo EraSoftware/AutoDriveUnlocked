@@ -52,7 +52,7 @@ const Vec kOtherHills[] = {
     {-785.1, -838.4}, {-789.1, -849}, {-793.5, -859.3}, {-798.4, -869.2}, {-803.4, -878.7}, {-808.2, -888}, {-812.8, -897.1},
 };
 
-struct Block { double from, to, right, left; };  // something solid: m along the road, and between two places across it
+struct Block { double from, to, right, left; double seen = 1e9; };  // something solid: m along the road, and between two places across it
 struct Driver { double s, d, v, wants, lane, length, width, patience, brakes = 0; };
 
 struct Road {
@@ -66,6 +66,7 @@ struct Road {
     struct Exit { double from, gore, to; };  // a lane that begins on the right, is cut off by posts and a barrier, and leads away
     std::vector<Exit> exits;
     std::vector<Block> unloaded;  // where the ground isn't there yet from afar
+    double other = 0;             // m to the left of the middle, from where on there is the other side of a divided road; 0 for none
     bool drops = false;           // on its left the ground ends, as between two bridges, where others have a wall
     double rightAt(double s) const {  // where the paved road ends there
         for (const Exit& e : exits) if (s > e.from && s < e.to) return right - kLane;
@@ -100,7 +101,7 @@ struct Kind {
     double turns[2], holds[2], brakes[2], pulls[2], lag[2], length, width;
     const double* measured = nullptr;  // how much it turns at Car::kSpeeds, where that is known, and `turns` is how far it may be off
 };
-const double kMeasured[] = {1.1, 2.1, 2.4, 1.6};
+const double kMeasured[] = {1.1, 2.1, 2.4, 1.6}, kMeasuredFast[] = {1.5, 2.3, 3.0, 2.2};
 const Kind kKinds[] = {
     {"supercar", {1.0, 1.6}, {19, 28}, {13, 18}, {1.1, 1.9}, {0.04, 0.08}, 4.6, 2.05},
     {"sports car", {0.9, 1.5}, {16, 24}, {11, 16}, {0.9, 1.5}, {0.05, 0.09}, 4.5, 1.95},
@@ -113,8 +114,10 @@ const Kind kKinds[] = {
     {"truck", {0.4, 0.8}, {7, 10}, {5, 8}, {0.25, 0.45}, {0.1, 0.2}, 8.5, 2.55},
     // The car of the first drives that this driver did in the game. It turns more than any of the others was thought to, and takes longer to do it.
     {"the real one", {0.9, 1.1}, {12, 14}, {12.5, 14.5}, {1.0, 1.3}, {0.05, 0.09}, 5.4, 2.1, kMeasured},
+    // And a much faster one, from the drives of 26 December: with all it can gain, 1.0.7 took any risk in it.
+    {"the fast one", {0.9, 1.1}, {17, 24}, {12.5, 15}, {2.0, 2.5}, {0.05, 0.09}, 5.1, 2.3, kMeasuredFast},
 };
-constexpr int kKindsThere = sizeof kKinds / sizeof *kKinds, kGuessed = kKindsThere - 1;
+constexpr int kKindsThere = sizeof kKinds / sizeof *kKinds, kGuessed = kKindsThere - 2;
 
 // Which roads, and how the cars answer. As they were seen to in the game, they take 0.1 s longer to turn than was thought, and go on sideways for another 0.1 s:
 // the nose turns first, and the way that the car goes follows it. The kinds that were only guessed do that where it is asked for.
@@ -127,7 +130,7 @@ struct World {
     bool fast = false;     // and the others drive as fast as on the highways in the drive of 26 December, where it stayed behind them with a lane free beside it
 };
 
-struct Result { double metres = 0, seconds = 0, top = 0; int walls = 0, touches = 0, own = 0, stops = 0, rescues = 0; double worst = 0, off = 0, beside = 0, slow = 0, held = 0, could = 0, behind = 0, missed = 0;
+struct Result { double metres = 0, seconds = 0, top = 0; int walls = 0, touches = 0, own = 0, stops = 0, rescues = 0; double worst = 0, off = 0, beside = 0, slow = 0, held = 0, could = 0, behind = 0, missed = 0, wrong = 0;
     // In bends, from 2 s after it began to go for a place across the road: how far it was from there, and how far it swung from side to side within 4 s. And how
     // often it went from gas to brakes or back within 0.6 s.
     std::vector<double> aside, swings;
@@ -208,7 +211,9 @@ Road build(std::mt19937& r, bool hills, bool traffic, bool fast = false) {
     road.right = -1.85 - kLane * road.lanesRight, road.left = 1.85 + kLane * road.lanesLeft;
     const double end = road.mid.size(), leftWall = road.left + u(0.8, 3.2), rightWall = road.right - (u(0, 1) < 0.45 ? u(3, 7) : u(1, 3.5));
     road.twoWay = road.lanesLeft == 1 && u(0, 1) < 0.35;
-    if (road.twoWay) road.solid.push_back({0, end, road.left + 2, 30});
+    const bool divided = fast && !road.twoWay && u(0, 1) < 0.5;
+    if (divided) road.other = road.left + 7.4;
+    if (road.twoWay || divided) road.solid.push_back({0, end, divided ? road.other + 2 * kLane + 1.5 : road.left + 2, 30});
     else
         for (double s = 0; s < end;) {  // a median with gaps in it, and a guardrail's end that stands out a little behind each
             const double to = std::min(end, s + u(150, 500));
@@ -238,7 +243,7 @@ Road build(std::mt19937& r, bool hills, bool traffic, bool fast = false) {
             road.solid.push_back({to, to + 6, -30, road.right - 0.2});  // it leads somewhere else: who is here has to go back
         }
     if (fast) {
-        road.drops = u(0, 1) < 0.6;
+        road.drops = !divided && u(0, 1) < 0.6;
         for (double s = 60; s < end; s += u(20, 110)) {
             const double from = u(0, 1) < 0.4 ? 1.1 : 4.8;
             if (u(0, 1) < 0.5) road.unloaded.push_back({s, s + u(6, 40), from, 30});
@@ -256,6 +261,17 @@ Road build(std::mt19937& r, bool hills, bool traffic, bool fast = false) {
         for (double s = lane ? u(5, 60) : u(35, 80); s < end; s += every * u(0.5, 1.8) * (comes ? 2 : 1))
             road.cars.push_back({s, lane * kLane + u(-0.3, 0.3), comes ? -pace : pace, pace * u(0.85, 1.15), double(lane), u(4.2, 5.4) + (u(0, 1) < 0.12 ? 7 : 0), u(1.8, 2.4), u(5, 60)});
     }
+    // Posts, signs and ends of kerbs beside the paved road, which the looks across it miss and only the one along its way finds. The faster cars hit those in the game.
+    if (fast)
+        for (double at = 150; at < end; at += u(25, 120)) {
+            const bool left = u(0, 1) < 0.5 && !road.twoWay;
+            if (left && !divided) continue;
+            const double d = left ? road.left + u(1, 6.2) : road.rightAt(at) - u(0.6, 6);
+            road.solid.push_back({at, at + 0.6, d - 0.25, d + 0.25, u(30, 90)});
+        }
+    if (road.other)
+        for (const int k : {0, 1})
+            for (double s = u(20, 200); s < end; s += u(40, 220)) road.cars.push_back({s, road.other + (k + 0.5) * kLane, -u(20, 28), u(20, 28), (road.other + (k + 0.5) * kLane) / kLane, u(4.2, 5.4), u(1.8, 2.4), 1e9});
     return road;
 }
 
@@ -271,6 +287,9 @@ Result drive(unsigned seed, const Weights& weights, double seconds, bool show, i
     const Kind& kind = kKinds[which < 0 ? seed % kGuessed : which];
     if (show) printf("%s\n", kind.name);
     hands.car.length = kind.length, hands.car.width = kind.width;
+#ifndef OLD_GUESS
+    if (kind.measured) hands.car.guess(kind.measured == kMeasuredFast ? 80.6 : 56);  // as the game says it
+#endif
     // The car: how much it turns, how well it holds, and how fast it is.
     const auto one = [&](const double (&of)[2]) { return u(of[0], of[1]); };
     const double turnsAll = one(kind.turns), turnsFast = u(0.75, 1.3), holds = one(kind.holds), pulls = one(kind.pulls), brakes = one(kind.brakes), fps = u(22, 60), lag = one(kind.lag);
@@ -363,9 +382,9 @@ Result drive(unsigned seed, const Weights& weights, double seconds, bool show, i
             for (size_t i = 0; i < slices.size(); i++) {
                 if (i * kSlice > known || i * kSlice > line.length()) break;
                 road.find(line.at(i * kSlice, 0), &ts, &td);
-                slices[i].known = true, slices[i].paved = cells(road.rightAt(ts) - td, road.left - td);
+                slices[i].known = true, slices[i].paved = cells(road.rightAt(ts) - td, road.left - td) | (road.other ? cells(road.other - td, road.other + 2 * kLane - td) : 0);
                 for (const Block& b : road.solid)
-                    if (ts > b.from - sees && ts < b.to + sees) {
+                    if (ts > b.from - sees && ts < b.to + sees && b.from - s < b.seen) {
                         const double lo = std::max(b.right - td, -kSees), hi = std::min(b.left - td, kSees);
                         // The end of the ground is looked for from the line outwards, in steps. 1.0.6 only looked every 3.7 m.
                         double from = lo;
@@ -388,7 +407,7 @@ Result drive(unsigned seed, const Weights& weights, double seconds, bool show, i
 #endif
                     }
             }
-            plan = planner.plan(hands.car, line, slices, others, me, known, road.twoWay ? 1.85 - shift : 1e9, 1e9, 0, hurry.is);
+            plan = planner.plan(hands.car, line, slices, others, me, known, road.twoWay ? 1.85 - shift : road.other ? road.other - shift + 0.15 : 1e9, 1e9, 0, hurry.is);
             hands.take(plan, line, t);
             hurry.look(plan, v, 0.1);
             if (!rescue.on && v > 5) {
@@ -407,7 +426,7 @@ Result drive(unsigned seed, const Weights& weights, double seconds, bool show, i
                 for (const Was& w : lately) if (w.t > lately.front().t + 2) low = std::min(low, w.d), high = std::max(high, w.d);
                 if (t - lately.front().t > 4) out.swings.push_back(high - low);
             }
-            trouble.ok = plan.ok, trouble.waits = !strcmp(plan.why, "car") || !strcmp(plan.why, "oncoming");
+            trouble.gets = plan.s[Plan::kTicks], trouble.ok = plan.ok, trouble.waits = !strcmp(plan.why, "car") || !strcmp(plan.why, "oncoming");
             const bool was = rescue.on;
             if (rescue.wanted(trouble) && !was) {
                 out.rescues++;
@@ -450,6 +469,7 @@ Result drive(unsigned seed, const Weights& weights, double seconds, bool show, i
         for (const Road::Exit& e : road.exits) if (was < e.gore + 20 && s >= e.gore + 20 && d < road.right) out.exits++;
         if (d - kind.width / 2 < road.rightAt(s) - 0.4 || d + kind.width / 2 > road.left + 0.4) out.beside += dt;
         if (std::fabs(v) < 1) out.slow += dt;
+        if (road.other && d > road.left + 3) out.wrong += dt;
         // Held up behind somebody although another lane is free: what a good driver would use.
         if (!strcmp(plan.why, "car") && (v < 30 || world.fast)) {
             out.held += dt;
@@ -546,14 +566,14 @@ Result drive(unsigned seed, const Weights& weights, double seconds, bool show, i
 }
 
 struct Score { double value = 0, kmh = 0, metres = 0, seconds = 0, beside = 0, slow = 0, off = 0; int walls = 0, touches = 0, own = 0, stops = 0, rescues = 0; double worst = 0, held = 0, could = 0, aside = 0, aside95 = 0, swing = 0, swing95 = 0; int chatter = 0, alarms = 0; double alarmed = 0;
-    int changes = 0, soft = 0, middling = 0, hard = 0, exits = 0, crashes = 0, aborted = 0; double under20 = 0, gap = 0, ttc = 0, need = 0, behind = 0, missed = 0; };
+    int changes = 0, soft = 0, middling = 0, hard = 0, exits = 0, crashes = 0, aborted = 0; double under20 = 0, gap = 0, ttc = 0, need = 0, behind = 0, missed = 0, wrong = 0; };
 
 Score score(const Weights& w, unsigned from, int many, double seconds, int which = -1, World world = World()) {
     Score all;
     std::vector<double> aside, swings, gaps, ttcs, needs;
     for (int i = 0; i < many; i++) {
         const Result r = drive(from + i, w, seconds, false, which, world);
-        all.metres += r.metres, all.seconds += r.seconds, all.walls += r.walls, all.touches += r.touches, all.own += r.own, all.stops += r.stops, all.rescues += r.rescues, all.held += r.held, all.could += r.could, all.behind += r.behind, all.missed += r.missed, all.beside += r.beside, all.slow += r.slow;
+        all.metres += r.metres, all.seconds += r.seconds, all.walls += r.walls, all.touches += r.touches, all.own += r.own, all.stops += r.stops, all.rescues += r.rescues, all.held += r.held, all.could += r.could, all.behind += r.behind, all.missed += r.missed, all.wrong += r.wrong, all.beside += r.beside, all.slow += r.slow;
         all.worst = std::max(all.worst, r.worst), all.off = std::max(all.off, r.off);
         if (r.alarm >= 0) all.alarms++, all.alarmed += r.alarm;
         all.changes += r.changes, all.soft += r.soft, all.middling += r.middling, all.hard += r.hard, all.exits += r.exits, all.crashes += r.crashes, all.aborted += r.aborted, all.under20 += r.under20;
@@ -578,8 +598,8 @@ void print(const char* name, const Score& s) {
 
 void printTraffic(const char* name, const Score& s) {
     const double minutes = s.seconds / 60, km100 = s.metres / 1e5;
-    printf("%-13s %5.1f km/h, %4.1f%% under 20, %4.1f%% behind a car, %4.1f%% although a lane is free | target moves %4.1f, %4.1f of them before it was there, gas<->brakes %4.1f a minute | brakes at %3.0f m, %3.1f s, needs %3.1f m/s2 | per 100 km: touched %4.1f slow %4.1f middling %4.1f hard, walls %4.1f, %4.1f of them hard, exits %4.1f, rescues %5.1f, stuck %4.1f\n",
-           name, s.kmh, 100 * s.under20 / s.seconds, 100 * s.behind / s.seconds, 100 * s.missed / s.seconds, s.changes / minutes, s.aborted / minutes, s.chatter / minutes, s.gap, s.ttc, s.need, s.soft / km100, s.middling / km100, s.hard / km100, s.walls / km100, s.crashes / km100, s.exits / km100,
+    printf("%-13s %5.1f km/h, %4.1f%% under 20, %4.1f%% behind a car, %4.1f%% although a lane is free, %4.2f%% across the median, %4.1f%% beside the road | target moves %4.1f, %4.1f of them before it was there, gas<->brakes %4.1f a minute | brakes at %3.0f m, %3.1f s, needs %3.1f m/s2 | per 100 km: touched %4.1f slow %4.1f middling %4.1f hard, walls %4.1f, %4.1f of them hard, exits %4.1f, rescues %5.1f, stuck %4.1f\n",
+           name, s.kmh, 100 * s.under20 / s.seconds, 100 * s.behind / s.seconds, 100 * s.missed / s.seconds, 100 * s.wrong / s.seconds, 100 * s.beside / s.seconds, s.changes / minutes, s.aborted / minutes, s.chatter / minutes, s.gap, s.ttc, s.need, s.soft / km100, s.middling / km100, s.hard / km100, s.walls / km100, s.crashes / km100, s.exits / km100,
            s.rescues / km100, s.stops / km100);
     fflush(stdout);
 }

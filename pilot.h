@@ -132,6 +132,7 @@ struct Weights {
     double cut = 150;       // for ending where there is no way back to the line's own road
     double line = 0.6;       // for each m beside the line, which is as good a place as any when nothing speaks for another
     double back = 40;       // for going elsewhere before it has got to where it meant to go
+    double meet = 90;       // for ending in somebody's way who comes towards the car, without the time to get out of it
     double again = 15;      // for changing its mind once more right after it did, and less so the longer ago that is
 };
 
@@ -163,6 +164,15 @@ struct Car {
     double pulls = 0.9;                // with full gas, against gasGives()
     double most = 26;                  // m/s2 across that it is never taken for more than: what is high for its width falls over
     double length = 4.8, width = 2;
+
+    // The first guess, from the top speed (m/s) that the game says it has: what is built to be fast holds, brakes and pulls better too. The two cars that were
+    // measured are the 56 m/s one, which pulls 1.3 and brakes with 13, and the 81 m/s one, with 2.2 and 13. Rather a little less than too much.
+    void guess(double top) {
+        pulls = std::clamp(1.15 * std::pow(top / 56, 1.4), 0.35, 2.2), brakes = std::clamp(9 + 0.14 * (top - 50), 9., 12.5);
+        holds = std::min(std::clamp(13 + 0.2 * (top - 56), 13., 18.), 0.9 * most);
+    }
+    // How much more it can gain by a risk than an ordinary fast car: 1 up to that, and more for what pulls harder.
+    double bold() const { return std::clamp(pulls / 1.4, 1., 1.4); }
 
     double turning(double v) const {
         int i = 0;
@@ -239,6 +249,9 @@ public:
         const bool grips = l.v > 8 && !odd;
         if (grips && std::fabs(pull_) > car.holds && std::fabs(l.slides) < 0.2) car.holds = std::min(car.holds + 4 * dt, car.most);
         if (grips && a > 0.6 * car.holds && p > 0.8 * a) car.holds = std::max(car.holds, std::min({car.holds + 2 * dt, car.most, p / 0.62}));
+        // Below what it is thought to hold it never gets to know that it holds more. But how little it slides there says so: near its limit the nose of any car points
+        // clearly further in than it goes. Bit by bit, and never to twice what it was seen to hold.
+        if (grips && a > 0.55 * car.holds && p > 0.85 * a && std::fabs(l.slides) < 0.035) car.holds = std::max(car.holds, std::min({car.holds + 0.5 * dt, car.most, p / 0.55}));
         wide_ = grips && a > 0.9 * car.holds && p < 0.7 * a ? wide_ + dt : 0;
         if (wide_ > 0.35) car.holds += (std::max(p / 0.9, 6.) - car.holds) * std::min(1., 0.5 * dt);
         // And its brakes and its engine, once they have been at it for a moment.
@@ -250,7 +263,7 @@ public:
             const double all = -(gained_ + 0.6) / brakesGive(l.brake);  // with a light foot that is a guess: then it hardly counts
             car.brakes = std::clamp(car.brakes + (all - car.brakes) * std::min(1., (l.brake > 0.8 ? 2.5 : l.brake > 0.45 ? 0.4 : 0.06) * dt), 4., 18.);
         }
-        if (pushes > 0 && l.v < 40 && gained_ > -0.5) car.pulls = std::clamp(car.pulls + ((gained_ + 0.6) / l.gas / gasGives(l.v) - car.pulls) * std::min(1., 0.8 * dt), 0.15, 2.5);
+        if (pushes > 0 && l.v < 40 && gained_ > -0.5) car.pulls = std::clamp(car.pulls + ((gained_ + 0.6) / l.gas / gasGives(l.v) - car.pulls) * std::min(1., 0.8 * dt), 0.15, 3.2);
     }
 
 private:
@@ -288,7 +301,7 @@ public:
               double stopAt, double hurry = 0) {
         const double by = moved(line);
         last_ += by, other_ += by;
-        hurry_ = std::clamp(hurry, 0., 1.), car_ = car, grip = w.grip * car.holds, brake = w.brake * car.brakes;
+        hurry_ = std::clamp(hurry, 0., 1.), car_ = car, bold_ = car.bold(), grip = w.grip * car.holds, brake = w.brake * car.brakes;
         late_ = w.late * std::clamp(1.4 - 0.08 * me.length, 0.6, 1.) * car_.brakes;  // what is long and heavy is given more time
         limits(line, stopIn, stopAt), waysBack(road, me);
         near_.clear();
@@ -335,7 +348,7 @@ public:
 
 private:
     Car car_;
-    double hurry_ = 0;
+    double hurry_ = 0, bold_ = 1;  // a car that gains more by the same risk would take any: so each costs it more
     std::vector<double> limit_;  // m/s, every step of the line
     std::vector<Other> near_;
     double last_ = 0, late_ = 6;
@@ -391,6 +404,18 @@ private:
             most = std::min(most, all + (std::min(gets, all) - all) * in);
         }
         return std::max(most, 0.);
+    }
+    // The lanes of the others are fine to get past somebody, as long as there is time to get out of them again before anybody is there.
+    double meets(double s, double d, double v, const Me& me) const {
+        double worst = 0;
+        for (const Other& o : near_) {
+            if (o.vs > -2) continue;
+            const double off = std::fabs(o.d + o.vd * 1.2 - d) - (o.width + me.width) / 2, gap = o.s + o.vs * Plan::kFor - s - (o.length + me.length) / 2;
+            if (off > 0.8 || gap < 0) continue;
+            const double in = gap / std::max(v - o.vs, 1.), needs = 3;  // s
+            worst = std::max(worst, w.meet * std::clamp(1 - in / needs, 0., 1.) * std::clamp((0.8 - off) / 0.8, 0., 1.));
+        }
+        return worst;
     }
     static constexpr double kHard[] = {2, 4.5, 9};  // m/s2 across: how hard it may move over
 
@@ -472,7 +497,7 @@ private:
                     const double ahead = o.s + o.vs * t - s, od = o.d + o.vd * std::min(t, 1.2), off = std::fabs(od - d) - (o.width + me.width) / 2;
                     const double gap = std::fabs(ahead) - (o.length + me.length) / 2;
                     if (gap < 1.5 && off < 0.7) tight = std::min(tight, off);
-                    if (off >= w.room + 0.1 * std::max(me.length - 4.8, 0.) + sway) continue;
+                    if (off >= w.room + 0.25 * (bold_ - 1) + 0.1 * std::max(me.length - 4.8, 0.) + sway) continue;
                     if (gap < (ahead > 0 ? 0.5 : 2.5 + 0.4 * std::max(o.vs - v, 0.)) && off < 0.25 + sway) {  // they touch. What is behind the car now and drives into it does so by itself, unless the car gets in its way
                         const bool mine = ahead > 0 || std::fabs(d - me.d) > 0.8 || std::fabs(o.d - me.d) > 1.5;
                         cost += (mine ? 400 : 20) * (1 + 0.1 * std::fabs(v - o.vs)) / (0.5 + t);
@@ -506,10 +531,10 @@ private:
                     int off = 0, all = 0;
                     for (Cells c = under; c; c &= c - 1) all++;
                     for (Cells c = under & ~road[here].paved; c; c &= c - 1) off++;
-                    cost += w.beside * (1 - 0.8 * hurry_) * Plan::kTick * off / std::max(all, 1);
+                    cost += w.beside * bold_ * (1 - 0.8 * hurry_ / bold_) * Plan::kTick * off / std::max(all, 1);
                 }
-                if (squeezed && v > kNarrow) cost += 0.25 * (v - kNarrow) * Plan::kTick;
-                if (tight < 0.7) cost += w.close * Plan::kTick * (0.7 - std::max(tight, 0.)) / 0.7;
+                if (squeezed && v > kNarrow) cost += 0.25 * bold_ * (v - kNarrow) * Plan::kTick;
+                if (tight < 0.7) cost += w.close * bold_ * Plan::kTick * (0.7 - std::max(tight, 0.)) / 0.7;
                 if (inside < 0.8) cost += 40 * (0.8 - inside) * Plan::kTick;
                 if (d > oncoming) cost += w.oncoming * (1 - 0.6 * hurry_) * Plan::kTick * std::min(d - oncoming, 2.);
                 const double pull = as[k] + line.bend(s) / inside * v * v;
@@ -521,7 +546,8 @@ private:
             }
             if (round || (hit > 1e8 && slim > 1e8 && unsure > 1e8)) {
                 if (had_) cost += w.change * std::min(std::fabs(to - last_), 3.) + (std::fabs(to - last_) > 1.5 ? (std::fabs(me.d - last_) > 1 ? w.back : 0) + w.again * std::max(1 - since_ / 30., 0.) : 0);
-                cost += w.line * std::fabs(to);
+                cost += w.line * bold_ * std::fabs(to);
+                cost += meets(s, to, v, me);
                 cost -= w.on * goesOn(s, to, v, me);
                 if (!wayBack(s, to)) cost += w.cut;
                 return better(best, p, cost - s - w.end * v, cost < 100 + w.cut, s, v, Plan::kTicks, ds);
@@ -634,7 +660,9 @@ public:
         // From one pedal to the other only when it means it, or when it is urgent.
         slower_ = needs < -1 ? slower_ + dt : 0, faster_ = needs > -0.4 ? faster_ + dt : 0;
         const bool brakes = brake_ > 0 ? needs < -0.6 : needs < -4 || slower_ > 0.15, pushes = gas_ > 0 ? needs > -0.6 : needs > 3 || faster_ > 0.25;
-        if (pushes) out.gas = std::clamp(needs / std::max(car.pulls * gasGives(p.v), 0.5) + 0.15, 0., 1.) * std::max(spare, 0.35);
+        // What it takes to hold the speed is little for a strong engine: with as much gas as an ordinary car needs for that, it crept into whoever it followed.
+        const double strong = std::max(car.pulls * gasGives(p.v), 0.5);
+        if (pushes) out.gas = std::clamp(needs / strong + std::min(0.15, 0.6 / strong), 0., 1.) * std::max(spare, 0.35);
         else if (brakes) out.brake = pressFor(-needs / car.brakes * std::max(spare, 0.45));
         if (std::fabs(slides) > 0.25) out.gas = std::min(out.gas, 0.3), out.brake = std::min(out.brake, 0.3);
         gas_ = out.gas, brake_ = out.brake;
@@ -680,6 +708,8 @@ public:
         bool waits = false;             // it stands behind somebody who may well go on
         double patience = 9;            // s that it waits there
         bool tight = false;             // it has a way, but stands too close to something to steer past that
+        double gets = 99;               // m that the plan gets on in its five seconds
+        bool straight = false;          // something solid is right beside it, where its tail would swing to
         double between = 0;             // it stands between two things, too close to both to back off: 1 where the way out is on the left, -1 on the right
     };
 
@@ -695,7 +725,11 @@ public:
             on = true, tries++, far_ = lost ? 3.5 : std::min(4. + 3 * tries, 16.), held_ = 0, begin(l, stuck || waited_ >= 0 || l.tight || l.ahead < 4);
         }
         // Done: it is back, and has backed off far enough from what it stood in front of.
-        if (!back_ && std::fabs(l.d) < 9 && std::fabs(l.aside) < 0.8 && l.ok && !l.tight && !l.between) on = false, still_ = l.now, waited_ = -1;
+        if (!back_ && std::fabs(l.d) < 9 && std::fabs(l.aside) < 0.8 && l.ok && !l.tight && !l.between) {
+            // A way that ends right in front of where it stood is none: a little further back then, but not for ever.
+            if (l.gets < 4 && !l.waits && tries < 5 && l.behind > 2.5 && std::fabs(l.v) < 3) return tries++, far_ = std::min(far_ + 3, 16.), begin(l, true), true;
+            on = false, still_ = l.now, waited_ = -1;
+        }
         return on;
     }
 
@@ -732,7 +766,7 @@ public:
         }
         // First it has to get slow, and in its lane where it is to turn round.
         if (l.v > 9) return {std::fabs(l.aim) > 1.2 ? 0 : std::clamp(0.25 * l.aim, -0.15, 0.15), 0, 0.45};
-        if (back_) return l.v > 0.8 ? Pedals{0, 0, 0.6} : Pedals{-wheel, l.v > -4 && l.behind > 2 - l.v ? -0.7 : 0, 0};
+        if (back_) return l.v > 0.8 ? Pedals{0, 0, 0.6} : Pedals{l.straight ? 0 : -wheel, l.v > -4 && l.behind > 2 - l.v ? -0.7 : 0, 0};
         const double wants = std::min(std::fabs(l.aim) > 0.6 ? 4. : 7., std::sqrt(5 * std::max(l.ahead - 0.8, 0.)));
         if (wants < 0.5) return {0, 0, 0.5};
         return {wheel, std::clamp(0.35 * (wants - l.v), 0., 0.8), l.v > wants + 1.5 ? 0.4 : 0};

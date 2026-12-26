@@ -1426,17 +1426,19 @@ double roomBehind(const Trip& t, const Pos& at) {
 // Who stands right in front of the car: somebody who may drive on, or a vehicle without a driver.
 enum class Front { Nobody, Somebody, Parked };
 
-Front inFront(const Trip& t, const Pos& at) {
+Front inFront(const Trip& t, const Pos& at, double reach = 2.2) {
     if (g_clock - g_lookedAround > 0.3) lookAround(t, at);
     const Vec way = facing(t.vehicle);
+    Front front = Front::Nobody;
     for (const Nearby& n : g_nearby) {
         if (n.vehicle == t.vehicle || std::fabs(n.at.z - at.z) > 3) continue;
         const Vec to = {n.at.x - at.x, n.at.y - at.y};
         const double ahead = gps::dot(to, way);
-        if (ahead < 1 || ahead > 14 || std::fabs(gps::dot(to, gps::leftOf(way))) > 2.2 || speedOf(n.vehicle) > 3) continue;
-        return exists(get<Entity>(GET_PED_IN_VEHICLE_SEAT, Entity(), n.vehicle, -1)) ? Front::Somebody : Front::Parked;
+        if (ahead < 1 || ahead > 14 || std::fabs(gps::dot(to, gps::leftOf(way))) > reach || speedOf(n.vehicle) > 3) continue;
+        if (exists(get<Entity>(GET_PED_IN_VEHICLE_SEAT, Entity(), n.vehicle, -1))) return Front::Somebody;
+        front = Front::Parked;
     }
-    return Front::Nobody;
+    return front;
 }
 
 // The way ahead as the GPS line has it, or straight on when the car isn't on that.
@@ -1755,7 +1757,7 @@ struct OwnDriver {
         const Vec goes = line.goes(0), aim = line.at(std::fmin(std::fmax(9, std::fabs(d) * 0.8), line.length() - 4), 0) - me;
         trouble.now = g_clock, trouble.v = along(), trouble.d = d, trouble.ok = plan.ok;
         trouble.aside = std::atan2(gps::dot(gps::leftOf(goes), nose), gps::dot(goes, nose)), trouble.aim = std::atan2(gps::dot(gps::leftOf(nose), aim), gps::dot(nose, aim));
-        trouble.waits = (!strcmp(plan.why, "car") || !strcmp(plan.why, "oncoming")) && !(pose.v < 1.5 && inFront(t, at) == Front::Parked);
+        trouble.waits = (!strcmp(plan.why, "car") || !strcmp(plan.why, "oncoming")) && !(pose.v < 1.5 && inFront(t, at, 3.4) == Front::Parked);  // even where that stands only half in its way
         bool car = false;
         trouble.patience = pose.v < 1.5 && freeSide(d) != 0 ? 3 : 9;  // with a free lane beside it nobody waits for long
         trouble.ahead = trouble.behind = 10;  // when it is faster nobody asks
@@ -1767,6 +1769,11 @@ struct OwnDriver {
         const double aside2 = std::fabs(plan.to - d), circle = 1 / std::fmax(pilot::Hands::turnsBy(3) * hands.car.turning(3), 0.05);
         const bool close = (pose.v < 2.5 && trouble.ahead < 1.6 && plan.v[pilot::Plan::kTicks] > 2) || (pose.v < 3.5 && trouble.ahead < 9.5 && aside2 > 0.6 && trouble.ahead < 0.8 * std::sqrt(std::fmax(4 * circle * std::fmin(aside2, circle) - aside2 * aside2, 0)));
         trouble.tight = close && !car, holdsBack = close && car && trouble.ahead < 2;
+        trouble.gets = plan.s[pilot::Plan::kTicks];
+        // Its tail swings out to the side that the line isn't on.
+        trouble.straight = false;
+        if (const double tail = trouble.aim > 0 ? -1 : 1, edge = d + tail * hands.car.width / 2; pose.v < 5)
+            for (size_t i = 0; i < 2 && i < slices.size(); i++) trouble.straight |= (slices[i].solid & pilot::cells(std::fmin(edge, edge + tail * 0.7), std::fmax(edge, edge + tail * 0.7))) != 0;
         // Between two parked cars, or a car and a wall.
         bool past = true;  // the way along the road is free from here
         for (const pilot::Other& o : others) past &= std::fabs(o.vs) > 2 || o.s < -1 || o.s > 12 || std::fabs(o.d - d) > (o.width + hands.car.width) / 2 + 0.2;
@@ -2120,7 +2127,7 @@ private:
         const double falls = size.measured ? 9.8 * size.width / (0.8 * size.height) : 14;  // m/s2 across that tips it over
         car.most = std::clamp(1.15 * falls, 7., 26.), car.holds = std::fmin(car.holds, 0.9 * car.most);
         const double top = get<float>(GET_VEHICLE_ESTIMATED_MAX_SPEED, 0.f, v);
-        if (sane(top) && top > 10) car.pulls = std::clamp(0.9 * top / 56, 0.35, 1.3);
+        if (sane(top) && top > 10) car.guess(top);
         // Somebody has driven this model before.
         char key[40], text[160] = "";
         snprintf(key, sizeof key, "car_%016llx", static_cast<unsigned long long>(model));
@@ -2130,7 +2137,7 @@ private:
                            std::all_of(n, n + 7, [](double x) { return std::isfinite(x) && x > 0.1 && x < 30; });
         if (knows) {
             for (int i = 0; i < pilot::Car::kAt; i++) car.knows(i, std::clamp(n[i], 0.3, 3.));
-            car.holds = std::clamp(n[4], 5., car.most), car.brakes = std::clamp(n[5], 4., 18.), car.pulls = std::clamp(n[6], 0.15, 2.5);
+            car.holds = std::clamp(n[4], 5., car.most), car.brakes = std::clamp(n[5], 4., 18.), car.pulls = std::clamp(n[6], 0.15, 3.2);
         }
         hands.car = car, sharper = 1;
         if (notes++ < 300)
@@ -2198,7 +2205,10 @@ private:
     // Before the controls are told anything new: whether they read what they were told on the last frame.
     void compare(double dt) {
         const double steer = g_controls.flip * told.steer;
-        const bool steers = std::fabs(readInput(vehicle, kSteering, 9) - steer) < 0.04, gas = std::fabs(readInput(vehicle, kThrottle, 9) - told.gas) < 0.06, brakes = std::fabs(readInput(vehicle, kBrakes, 9) - told.brake) < 0.06;
+        // The game turns the front wheels a little less than it is told when the car is fast, and against a slide. In the recorded drives that was up to half of what
+        // it was told and once the angle of the slide, which looked like a wheel that doesn't answer in long bends at 150 km/h.
+        const double odds = 0.04 + 0.5 * std::fabs(steer) + 1.3 * std::fmin(std::fabs(std::remainder(pose.nose - pose.course, 2 * kPi)), 0.1);
+        const bool steers = std::fabs(readInput(vehicle, kSteering, 9) - steer) < (pose.v > 8 ? odds : 0.04), gas = std::fabs(readInput(vehicle, kThrottle, 9) - told.gas) < 0.06, brakes = std::fabs(readInput(vehicle, kBrakes, 9) - told.brake) < 0.06;
         const double some = std::fmin(1, dt / 0.7);
         frames++, same[0] += steers, same[1] += gas, same[2] += brakes, obeys[0] += (steers - obeys[0]) * some, obeys[1] += ((gas && brakes) - obeys[1]) * some;
     }
@@ -4408,7 +4418,7 @@ void reportOnce() {
     static bool hello, pad, own, duck, wp;
     if (!hello && exists(get<Entity>(PLAYER_PED_ID, Entity()))) {
         hello = true;
-        say("Auto Drive Unlocked 1.0.7 test is on");
+        say("Auto Drive Unlocked 2.0.0 is on");
     }
     if (!pad && g_layerPad) pad = true, log("controller read through ViceHook (kind %d)", g_hook.getPadKind ? g_hook.getPadKind() : 0);
     if (!own && g_ownPad) own = true, log("%s read from Windows", g_psPad.dualSense() ? "DualSense" : "DualShock 4");
@@ -4574,7 +4584,7 @@ void scriptMain() {
         if (tries == 10) say("Auto Drive Unlocked: an older copy is running too. Delete it and restart the game");
     }
     readSettings();
-    log("AutoDriveUnlocked 1.0.7 test ready: hold duck for %.2f s%s", g_holdSeconds, g_measured ? "" : " (not measured yet)");
+    log("AutoDriveUnlocked 2.0.0 ready: hold duck for %.2f s%s", g_holdSeconds, g_measured ? "" : " (not measured yet)");
     char path[MAX_PATH] = "?";
     GetModuleFileNameA(g_hook.module, path, sizeof path);
     log("running on %s (prompts: %s, subtitles: %s)", path, g_hook.hudPromptFor ? "yes" : "no", g_hook.hudSubtitle ? "yes" : "no");

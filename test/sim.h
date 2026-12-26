@@ -22,8 +22,9 @@ struct World {
     bool turner, loose, hops; int slides; float course, slide;
     // `hands`: the car is driven by its wheel and pedals, whoever moves them. In which ways a plugin can tell them something: the sum of 1 << way for each of
     // the plugin's own ways. `told` is that, for `toldFor` more seconds, and `toldWay` how; `taken` says its inputs are taken over. `plays`: the player drives.
+    // `shy`: what the wheel reads is less than it was told when the car is fast, as in the game.
     // `car`: how much it turns for its steering (below 0: the other way round), what it holds, how it brakes and pulls, and its length, width and height.
-    int hands; float told[4], toldFor[4]; bool taken, noBrakes, noSize, plays; float steerNow, bend; int toldWay, clears;
+    int hands; float told[4], toldFor[4]; bool taken, noBrakes, noSize, plays, shy; float steerNow, bend; int toldWay, clears;
     struct Made { float turns, holds, brakes, pulls, length, width, height; } car;
     // The road: `corner` is where it turns north, `way` a line of its own, `gap` how far short of the pin it ends, `wide` how far it goes to each side
     // where the game tells that, `loaded` how far from the car the game knows its roads (0: everywhere), `apart` how far its road points are from each

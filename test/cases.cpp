@@ -1725,6 +1725,24 @@ static void pilot() {
         printf("     after %.1f s\n", T - from);
         CHECK(step(6, [] { return W->task; }));
     });
+    // In the game it read up to 0.06 less than the 0.07 to 0.09 that it was told in long bends at 150 km/h, and 1.0.7 let go of the wheel there.
+    run("own driver: a wheel that reads a little less than it is told in fast bends is no reason to let go of it", [] {
+        forgetCar(), setting("hands", "1"), restart(), wheels(1 << kStraight, kPickup, 20000), W->line = 0, W->cutLine = false, W->nway = 80, W->onWay = 1, W->shy = true;
+        // Bends of 250 m radius, each a third of a circle and the other way round than the last.
+        double x = -1, y = 0, way = 0;
+        for (int i = 0; i < 80; i++) {
+            W->way[i] = {float(x), float(y)};
+            if (i > 6) way += (i < 13 || (i - 13) / 13 % 2 ? 1 : -1) * 40 / 250.;
+            x += 40 * std::cos(way), y += 40 * std::sin(way);
+        }
+        W->wx = W->way[79].x, W->wy = W->way[79].y, startAt(4);
+        CHECK(ownDrives(5));
+        static float top;
+        top = 0;
+        CHECK(rides(75, [] { top = std::fmax(top, W->v); return T < 0; }) || !has("any more"));
+        printf("     up to %.0f km/h\n", top * 3.6);
+        CHECK(top > 30 && !has("any more") && !g_he);
+    });
     run("own driver: brakes that stop to answer are noticed, and that way isn't used again", [] {
         forgetCar(), wheels(), startAt(4);
         CHECK(ownDrives() && step(8));
@@ -1861,6 +1879,21 @@ static void pilot() {
         CHECK(ownDrives(5) && rides(60, [] { return W->x > 60; }));
         printf("     %.1f m off the middle at most\n", g_widest);
         CHECK(has("has to get out of something") && has("is back on its way") && !g_he && g_widest < 9);
+    });
+    // In the game it stood behind one that was half in its way for 8 s and more, as if that might drive on.
+    run("own driver: right behind an empty car that is half in its way, with a wall beside it, it doesn't wait but backs up and goes past", [] {
+        forgetCar(), setting("hands", "1"), restart(), wheels();
+        W->railFrom = 40, W->railTo = 130, W->railY = 3.9f, W->railEnd = 9;
+        startAt(4);
+        CHECK(ownDrives(5) && step(5));
+        W->parked = true, W->ncars = 1, W->cars[0] = {W->x + 8, .2f, 0, 0};
+        W->y = 2.6f, W->course = 0, W->v = 0, W->bend = 0;
+        static float x;
+        x = W->x;
+        const double from = T;
+        CHECK(rides(40, [] { return W->x > x + 25; }) && !g_he);
+        printf("     past it after %.1f s\n", T - from);
+        CHECK(T - from < 13);
     });
     run("own driver: from a field beside the road, facing away, back onto it", [] {
         forgetCar(), setting("hands", "1"), restart(), wheels();
