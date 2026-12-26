@@ -63,7 +63,7 @@ private:
     std::deque<Look> seen_;
 };
 
-// The most room of the last second: a pole or a car beside this one closes no side, a rail does.
+// The most room of the last moments: a pole closes no side, a rail does. Any longer, and a median that ends is still room when the car gets there.
 class Widest {
 public:
     Room add(double now, const Room& seen) {
@@ -76,7 +76,8 @@ public:
     }
 
 private:
-    Lately free_[2] = {Lately(1), Lately(1)}, road_[2] = {Lately(1), Lately(1)};
+    static constexpr double kFor = 0.35;  // s
+    Lately free_[2] = {Lately(kFor), Lately(kFor)}, road_[2] = {Lately(kFor), Lately(kFor)};
 };
 
 // The speed to ask for so that the game's driver slows down by `brake` m/s2: the more he is over it, the harder he brakes. Measured in his drives with
@@ -194,7 +195,9 @@ public:
             const bool aside = apart > kTouch || o.gap < -1;  // it gets by, but there is no lane between the two
             const double waits = behind(me, his, 0, o.gap - follow, kGentle);
             if ((aside && his < 1) || waits > wants) continue;  // parked, or too far away to matter yet
-            Opening found = wayPast(seen, o, me, room);
+            // The roadside is no way past unless he may use it: he would stay there.
+            const Room lanes = beside ? room : Room{{room.road[0], room.road[1]}, {room.road[0], room.road[1]}};
+            Opening found = wayPast(seen, o, me, lanes);
             if (found.closing == 0 && (aside || beside)) found.closing = kPassing;
             if (!front || o.gap < front->gap) front = &o, way = found;
             if (found.closing == 0) allowed = std::min({allowed, waits, behind(me, his, 0, o.gap - kMargin, kLate)});

@@ -1,12 +1,15 @@
 # Auto Drive Unlocked
 
-**Version 1.0.0** · Created by **Polaris** · [MIT License](LICENSE)
+**Version 1.0.7 (test version)** · Created by **Polaris** · [MIT License](LICENSE)
 
 Auto Drive Unlocked is a mod that lets your vehicle drive itself to a place you mark on the map.
 
 The game already has a basic auto-drive, but it is limited. This mod makes it work from any camera and in land vehicles, boats, helicopters and planes. It also adds a fourth, much faster speed and a way to skip the trip entirely.
 
-The most important thing to understand is this: **the mod does not steer.** The game already contains an AI driver. The mod tells that driver where to go, how fast, and which rules to follow. The driver does the rest.
+The most important thing to understand is **who is driving**:
+
+- **At Speeds 1 to 3, the game's own AI driver drives.** The mod tells it where to go, how fast, and which rules to follow.
+- **At Speed 4 in a car, the mod's own driver drives, and it drives alone.** It works the steering wheel, the gas and the brakes itself. The game's driver is switched off for as long as Speed 4 is on.
 
 ## Contents
 
@@ -33,7 +36,7 @@ The most important thing to understand is this: **the mod does not steer.** The 
 | Auto-drive from any camera | You no longer have to stay in the cinematic camera. |
 | Many kinds of vehicle | Land vehicles, boats, helicopters and planes. Trains are not supported. |
 | Speeds 1 to 3 | Careful driving that obeys traffic laws. |
-| Speed 4 | Racing: as fast as the car can go, ignoring traffic laws. |
+| Speed 4 | Racing: as fast as the car can go, ignoring traffic laws. In cars, the mod has a driver of its own for this. |
 | Trip skip | Fades the screen out and puts your vehicle at the destination. |
 | Off-road finish | Leaves the road at the end to reach parking lots, yards and fields. |
 | Stuck recovery | Tries again, backs up or goes around when the vehicle can't move. |
@@ -49,13 +52,15 @@ The most important thing to understand is this: **the mod does not steer.** The 
 
 **You don't need to build anything.** The finished mod is a single file, `AutoDriveUnlocked.asi`.
 
-1. Download `AutoDriveUnlocked-1.0.0.zip` from the [Releases page](https://github.com/EraSoftware/AutoDriveUnlocked/releases) and unzip it. The green **Code** button only gives you the source code, not the finished mod.
+1. Download [`AutoDriveUnlocked-1.0.7.zip`](https://github.com/EraSoftware/AutoDriveUnlocked/raw/main/download/AutoDriveUnlocked-1.0.7.zip) and unzip it. The green **Code** button also gives you the source code, which you don't need for playing.
 2. Close the game.
 3. Open the `bin\plugins` folder of Larp More Better.
 4. Delete any older copy of this mod. Two copies must not run together.
 5. Drag `AutoDriveUnlocked.asi` into that folder.
 6. Check that `ViceHook.dll` and `vise_core.dll` are in the `bin` folder, one level up.
-7. Start the game. The message **"Auto Drive Unlocked 1.0.0 is on"** means it is working.
+7. Start the game. The message **"Auto Drive Unlocked 1.0.7 test is on"** means it is working.
+
+**Moving to a new version of Larp More Better?** Copy `AutoDriveUnlocked.ini` along with the `.asi`. It holds everything the mod has learned. Without it, the mod has to test the steering and get to know your cars again.
 
 **Recommended:** use the game's own auto-drive in the cinematic camera once, for about a minute at each of its three speeds. The mod watches and learns how fast each speed should be.
 
@@ -80,6 +85,8 @@ The keyboard column assumes the default keys. In the cinematic camera, steering 
 
 While **"Skip Trip"** is on screen, the skip button does not let you out of the vehicle. Stop auto-drive first if you want to get out.
 
+The on-screen prompts disappear when none of their buttons has been used for 15 seconds. Pressing any of them brings the prompts back. The first press of the skip button then only shows the prompts, so you can't skip a trip by accident. The other buttons work right away. You can change the 15 seconds in the settings.
+
 ## The four speeds
 
 ### Speeds 1 to 3: careful
@@ -94,15 +101,15 @@ The driver stops at red lights, keeps to its own side of the road, stops for peo
 
 ### Speed 4: racing
 
-> **Warning:** at Speed 4 the driver ignores traffic laws **and people on foot**. It will not brake for them or steer around them.
+> **Warning:** at Speed 4 the driver ignores traffic laws and red lights. In a car it tries to steer around people on foot, but **do not count on that**. In other vehicles it takes no notice of them at all.
 
 In a car, Speed 4 also:
 
-- looks for gaps in traffic up to 600 metres ahead
-- uses any lane, including oncoming lanes when nobody is coming
-- slows down for bends, blocked roads and the end of the trip
-- uses nitrous on clear, straight stretches, if the car has it
-- briefly loosens the tires in sharp bends, so that the car drifts
+- drives with the mod's own driver, which learns how each model of car handles
+- picks gaps in traffic and passes through them
+- takes more risks the longer it is stuck behind somebody slow: it then also uses the shoulder and the oncoming lanes
+- slows down for bends, blocked roads, solid objects in its path and the end of the trip
+- uses nitrous on clear, straight stretches, if the car has it and it is at least half full, and holds it down as long as that makes the car faster
 
 ## How it works
 
@@ -124,27 +131,57 @@ The mod checks the trip 4 times a second, or 10 times a second at Speed 4 in a c
 
 While the game's own auto-drive runs, the mod notes how fast it goes on roads with different speed limits. It saves these numbers and asks for the same speeds later. That is why its Speeds 1 to 3 feel like the game's own.
 
-### 5. Finding gaps in traffic at Speed 4
+### 5. The mod's own driver at Speed 4
 
-The game only tells mods about vehicles within roughly 60 metres, which is too short at high speed. So the mod reads the game's own list of all vehicles and measures how fast each one is moving. It then works out whether there is room to pass each car in the way. If there is, it asks for more speed. If there isn't, it asks the driver to slow down smoothly and wait for an opening.
+In a car, Speed 4 has its own driver. It works in four steps, over and over:
 
-### 6. Slowing for bends
+1. **Look.** Ten times a second it checks the road up to 220 metres ahead. It measures where the pavement ends and where walls, guardrails, posts, drops and water are. It also reads the position and speed of every vehicle nearby from the game's own list. One look can be wrong, because a vehicle far away looks just like a wall. So it keeps looking again at every obstacle, and forgets it when it is gone. Anything seen more than 100 metres away only counts as "maybe": it keeps the car slow enough to stop in time, but it doesn't close a lane.
+2. **Plan.** It imagines up to about a hundred different ways to drive the next five seconds: staying in lane, moving left or right by different amounts, quickly or slowly. For each one it works out how fast the car could go and whether it would hit anything.
+3. **Choose.** Each way gets a score. Getting further is good. A lane where the car could speed up is worth more than staying behind somebody. Leaving the road, squeezing past things, driving in oncoming lanes and sudden swerves cost points, and hitting something costs the most. The best score wins.
+4. **Drive.** On every frame it turns the wheel and presses the gas or brakes to follow that plan.
 
-The mod reads the GPS line drawn to your waypoint and measures how sharp each bend ahead is. From that it works out how fast the car can safely enter, and lowers the requested speed in time.
+**How it was trained.** The numbers behind the scores were not set by hand alone. The driver practised on thousands of kilometres of made-up roads in a simulator, with traffic, medians, closed lanes and toll booths. Small random changes were kept when they made it faster without hitting more. It is not a neural network, and it does not use the internet.
 
-### 7. Choosing its own route
+**How it gets used to your car.** A sports car and a delivery truck handle nothing alike. The mod watches how each car reacts to its wheel and pedals: how sharply it turns, how well it grips, how hard it brakes and how quickly it speeds up. It learns this **from every drive, including when you drive yourself**, and saves it for each model. So the more you drive a car, the better the mod knows it. Crashes, nitrous, jumps and reversing are left out, because they would teach it the wrong thing. In a model nobody has driven yet, it starts carefully. It leaves motorcycles and bicycles to the game's driver.
 
-At Speed 4 the GPS line is a guide. Where the road simply continues, the driver gets a point far ahead, up to 2.4 km, and finds its own way there in any lane. For sharp turns it returns to the GPS line. If its own route goes wrong, it follows the GPS line for the rest of the trip.
+**When it takes another road.** The GPS line is what it follows, but it doesn't cling to it. If it ends up in an exit lane behind a barrier, or misses a turn, it drives on along the road it is on, at up to about 100 km/h. It finds that road by looking where there is pavement ahead. As soon as the game has a new route from there, it follows that. Only if the road ends, or if the new route leads back the way it came, does it turn round.
 
-### 8. Drifting
+**When it gets stuck.** First it checks the few metres right in front of the car. If nothing is there, it drives on slowly, even if it took the road for blocked. Otherwise it backs up with the wheel turned, a little further each time, and then tries another way around. Before it backs up, it lets everyone who comes from behind pass. It does the same to get back from a field or after a spin. If it gets nowhere for 40 seconds, it stops and shows **"Take Over"**.
 
-In a sharp bend, at about 30 to 55 km/h, the mod asks the game to reduce the tires' grip for up to half a second. The back of the car slides out and the AI driver catches it. This only happens when nobody is near and there is room to run wide. If a drift goes badly, there are no more on that trip.
+### 6. The steering test
 
-### 9. Getting unstuck
+There are several ways to tell a car's wheel and pedals what to do, and it isn't known beforehand which one the game accepts. So the first time you choose Speed 4, the mod finds out:
 
-If a car stops making progress, the mod gives the driver the task again, then backs up, then tries to go around. After about 10 seconds it gives up and shows **"Take Over"**. Waiting at a red light or in a queue is allowed for up to 90 seconds at Speeds 1 to 3.
+1. The game's driver takes the car to a straight, empty piece of road, at 60 km/h at most.
+2. The mod switches the game's driver off. It steers a little to the left while giving gas, then a little to the right while braking. The car should move less than a metre to the side. If it turns more sharply than expected, the mod straightens it out at once and tries again with less steering. This takes about 1.5 seconds.
+3. It checks two things: whether the controls show what they were told, and **whether the car really did it**. Only then does the mod use that way.
+4. If not, it tries the next of six ways. Each one gets two chances.
 
-### 10. Skipping the trip
+The result is saved, so this normally happens only once. If no way works, the mod says so and goes back to Speed 3. It never pretends to drive.
+
+### 7. Who has the wheel
+
+Two drivers must not fight over one car. At Speed 4 the game's driver has no task at all, so nothing else moves the controls. He gets the car back at Speeds 1 to 3, and for the last stretch off the road to pins in parking lots or fields.
+
+The mod also keeps checking that the car obeys. If the car does something unexpected, but the controls still show what they were told, the mod keeps driving. Only if the controls themselves stop responding does it test them again. The game's driver has the car during that time, at 60 km/h at most.
+
+You can always take over yourself by steering.
+
+### 8. Speed 4 with the game's driver
+
+This part only applies if you set `own_driver=0`. Then the game's driver drives Speed 4 too, and the mod helps it from the outside. It looks for gaps in traffic up to 600 metres ahead, measures how sharp the bends are, watches for walls and guardrails, and changes the speed it asks for.
+
+The GPS line is only a guide then. Where the road simply continues, the driver gets a point far ahead, up to 2.4 km, and finds its own way there in any lane. For sharp turns it returns to the GPS line. If its own route goes wrong, it follows the GPS line for the rest of the trip.
+
+### 9. Drifting
+
+This also needs `own_driver=0`. In a sharp bend, at about 30 to 55 km/h, the mod asks the game to reduce the tires' grip for up to half a second. The back of the car slides out and the game's driver catches it. This only happens when nobody is near and there is room to run wide. If a drift goes badly, there are no more on that trip.
+
+### 10. Getting unstuck
+
+If a car stops making progress, the mod gives the driver the task again, then backs up, then tries to go around. This is for Speeds 1 to 3; the mod's own driver has its own way (see step 5). After about 10 seconds it gives up and shows **"Take Over"**. Waiting at a red light or in a queue is allowed for up to 90 seconds at Speeds 1 to 3.
+
+### 11. Skipping the trip
 
 The mod fades out the screen, holds your vehicle still, and has the game load the destination. It then looks for a safe, open spot near your pin and puts the vehicle there. If it can't find one, it puts you back where you started.
 
@@ -152,10 +189,11 @@ Skipping also **moves the game's clock forward**, by about as long as the trip w
 
 ### What it changes and what it doesn't
 
-- It does not steer, press the pedals or push the vehicle while driving.
+- In a car at Speed 4 it steers, accelerates and brakes. At other speeds it does not touch those controls.
+- It never pushes the vehicle along by force.
 - It does use nitrous, loosen the tires for drifts and restart a stalled engine.
 - It moves the vehicle directly only when you skip a trip.
-- It reads some of the game's memory, but never writes to it directly. All changes go through the game's or ViceHook's own functions.
+- It reads some of the game's memory, but never writes to it directly. All changes go through the game's or ViceHook's own functions. One of these, which passes on steering and pedals, is called directly inside the game's program. The mod first checks that its code is exactly as expected.
 - If the mod is reloaded in the middle of a trip, it undoes anything it left switched on.
 
 ## Settings
@@ -171,10 +209,14 @@ record_drives=0
 | Setting | What it does |
 |---|---|
 | `drift_degrees=20` | How far the back slides out in a drift, from 0 to 30. `0` turns drifting off. |
-| `own_way=0` | Speed 4 always follows the GPS line. Try this if it takes odd routes. |
+| `own_driver=0` | The game's driver drives at Speed 4 too, as in earlier versions. Try this if the mod's own driver causes trouble. |
+| `hands=0` | Makes the mod repeat its steering test. |
+| `learn_cars=0` | Stops the mod from learning how cars handle. |
+| `own_way=0` | The game's driver always follows the GPS line at Speed 4. Try this if it takes odd routes. |
 | `racer_setup=0` | Speed 4 without the game's race-driver setup. Try this if it drives worse. |
 | `speed1_kmh_car=45` | A fixed speed for Speed 1 in cars. `speed2` and `speed3` work too. For `speed4` this is the least it asks for. |
 | `speed1_kmh_boat=45` | The same for boats. Use `_heli` or `_plane` for aircraft. |
+| `prompts_stay_s=15` | Seconds until the on-screen prompts disappear when you don't use their buttons. `0` keeps them on screen. |
 | `extend_list=0` | Leaves the game's on-screen list of speeds unchanged. |
 | `record_drives=0` | Turns off the drive recorder. |
 | `key_skip=0xDC` | The skip key, as a [Windows key code](https://learn.microsoft.com/windows/win32/inputdev/virtual-key-codes). |
@@ -187,8 +229,8 @@ All of these are saved next to the `.asi`:
 | File | What it holds |
 |---|---|
 | `AutoDriveUnlocked.log` | What the mod did this session |
-| `AutoDriveUnlocked.ini` | What it has learned, and your settings |
-| `AutoDriveDrives.csv` | Recorded drives: position, speed, pedals, steering and nearby cars, 10 times a second |
+| `AutoDriveUnlocked.ini` | What it has learned, including how each model of car handles, and your settings |
+| `AutoDriveDrives.csv` | Recorded drives: position, speed, pedals, steering, nitrous, nearby cars and what the mod sees of the road, 10 times a second |
 | `AutoDriveDrives.old.csv` | Older recordings, moved here once the file passes 20 MB |
 
 **Recording is on by default**, both for auto-drive and for when you drive a car to a waypoint yourself. Everything stays on your computer. The mod contains no code that connects to the internet. It checks only the keys and buttons it needs, and does not record what you type.
@@ -196,9 +238,12 @@ All of these are saved next to the `.asi`:
 ## Known limits
 
 - **Single-player only.** The mod does not check whether you are online, so do not use it there. Mods can get accounts banned.
-- **New features.** Drifting, Speed 4's own route-finding and the engine check had only been tested in a simulation when these notes were written.
+- **The mod's own driver is new.** It has driven a few trips in the real game, with a handful of cars. Everything else was tested in a simulation, which is much simpler than the real roads.
+- **Speed 4 can still crash.** In very powerful cars it takes more risks: it passes far from its lane, where it notices posts and dividers late.
+- **Speed 4 may let go of the wheel for a moment** in a long, fast bend, because it wrongly thinks that the steering has stopped answering. It then tests the steering again, or the game's driver takes over.
+- **Speed 4 needs the GPS line.** Without one, the mod's own driver doesn't know the way and goes back to Speed 3.
+- **Other new features.** Drifting, Speed 4's own route-finding and the engine check are also new.
 - **Missions.** Trip skip is meant to be blocked during missions, but this depends on a feature that older versions of ViceHook may lack. Avoid skipping during missions.
-- **Speed 4 without a GPS line.** The mod can't see bends coming, so it asks for no more than about 130 km/h.
 - **Hard-to-reach pins.** If walls or water are in the way, it stops as close as it can.
 
 ## Troubleshooting
@@ -210,6 +255,8 @@ All of these are saved next to the `.asi`:
 | A message says an older copy is running | Delete the extra copy and restart the game. |
 | Holding the duck key does nothing | Set `key_drive` in the settings. |
 | Speeds 1 to 3 feel wrong | Use the game's own auto-drive for a minute at each speed, so the mod can learn. |
+| Speed 4 drives badly | Set `own_driver=0` to use the game's driver, and please report it with the files below. |
+| "This mod can't move the wheel here" | The steering test failed. Send the log, because it says what was tried and what the car did. |
 | Speed 4 takes odd routes | Set `own_way=0`. |
 
 When reporting a problem, include `AutoDriveUnlocked.log` and, if you can, `AutoDriveDrives.csv`.
@@ -227,6 +274,9 @@ The mod is written in C++17.
 | File | Purpose |
 |---|---|
 | `auto_drive_unlocked.cpp` | The main mod: controls, trips, trip skip, prompts and recorder |
+| `side_road.h` | Finding the road ahead by its pavement, for when the car isn't on the GPS line's road |
+| `pilot.h` | The mod's own driver: planning, steering, getting unstuck and learning how a car handles |
+| `car_inputs.h` | The most direct way to a car's wheel and pedals |
 | `pace.h` | Learns Speeds 1 to 3 |
 | `traffic.h` | Decides whether there is room to pass other cars |
 | `gps_line.h` | Geometry of the GPS line and its bends |
@@ -235,7 +285,9 @@ The mod is written in C++17.
 | `stuck.h` | Decides when a vehicle is stuck |
 | `speed_list.h` | Adds the 4 to the on-screen list of speeds |
 | `ps_pad.h` | Reads PlayStation controllers |
+| `download/` | The finished mod, ready to install |
 | `test/` | Automated tests that use a simulated game |
+| `test/pilot_check.cpp` | The simulator in which the mod's own driver practises, with nine kinds of vehicle |
 | `tools/compare_drives.py` | Compares recorded drives |
 
 **Build.** You need the ViceHook SDK headers, and either w64devkit on Windows or `g++-mingw-w64-x86-64` on Linux:
@@ -251,6 +303,81 @@ sh test/run.sh path/to/vicehook/sdk/inc
 ```
 
 ## Version history
+
+**1.0.7 (test version)** follows a 10-mile drive that went well, except that the car stayed behind others with a free lane beside it:
+
+- It uses the lane at the edge of the road. Where the ground ended beside that lane, such as on a bridge, the mod took the edge to be up to 2.5 metres closer than it was, and found the lane too narrow to pass in.
+- Things more than 100 metres away no longer close a lane by themselves. The game often hasn't loaded the ground there yet, which looked like a drop.
+- A free lane now counts for how fast the car could go in it. Before, once the car had slowed down behind somebody, the free lane looked no better.
+- It changes its mind less often while it moves over.
+- It no longer brakes for a moment when the GPS line jumps twice in a row.
+- Nitrous is only lit when it is at least half full.
+- The on-screen prompts disappear after 15 seconds without use.
+- The steering test stops at once, and straightens the car, when a car turns more sharply than expected.
+- The log no longer takes hard braking for a hit.
+- The recorder also saves what the mod sees of the road, to show why it did or didn't pass.
+
+**1.0.6 (test version)** follows a drive in which the car stopped at an exit ramp, backed up on a motorway and hit another car:
+
+- When it ends up on another road, such as an exit ramp, it drives on along it until the game has a new route. It no longer tries to back up to the old one.
+- It doesn't back up while somebody comes from behind, and it waits for a gap in the traffic before it turns round.
+- When it stands right in front of something, it backs off sooner.
+- It no longer slams on the brakes on a wide road because a narrow stretch comes later.
+- It brakes later for cars ahead: about 2 seconds before it would reach them, instead of 4 to 5.
+- Once it has decided to change lanes, it goes through with it, unless the gap closes. Before, it often changed its mind halfway.
+- It prefers lanes that go on. A lane that ends or leads away from the route only counts as a way past if there is time to get back.
+- When the game's GPS line jumps from one lane to another, the car no longer jumps with it.
+- It gets out from behind parked cars much sooner, and out of a parking space between two of them.
+- It looks further to the sides, and finds thin posts more reliably.
+
+**1.0.5 (test version)** follows the first drives in which the mod's own driver really had the car:
+
+- It no longer stops for walls that aren't there. Vehicles more than about 60 metres away were taken for a part of the road and remembered for 40 seconds.
+- People sitting in other cars are no longer taken for obstacles. That made it brake hard behind traffic for no reason.
+- If it still takes a free road for blocked, it feels its way forward instead of standing there.
+- It no longer gives the car back to the game's driver when the car only turns more sharply than expected.
+- Bends: it holds its line instead of weaving from side to side, and learns sooner how sharply a car turns.
+- If the wheel or the pedals really stop responding, it notices within about two seconds.
+- Nitrous is held down as long as it helps. Before, most presses lasted less than half a second.
+- The log says what the car stopped for.
+
+**1.0.4 (test version)** follows a test drive in which 1.0.3's own driver never really had the wheel, and the car missed a sharp turn:
+
+- Speed 4 now belongs to the mod's own driver alone. The game's driver is switched off.
+- The steering test tries six ways instead of three, and only believes what the car really does. In 1.0.3 it was fooled by a car that was still swerving after a crash.
+- Sharp turns: it brakes much earlier and enters them slower. It now drives them itself.
+- Passing: it takes gaps sooner, and takes more risks the longer it is held up.
+- It gets itself out when it is stuck, beside the road or facing the wrong way.
+- It learns how a car handles from every drive, including yours.
+- With `own_driver=0`, the game's driver also slows down more for bends.
+
+**1.0.3 (test version)** gives Speed 4 in cars a driver of its own, after test drives in which the game's driver was too cautious and still hit barriers:
+
+- The mod steers, accelerates and brakes itself, and plans its way around traffic and obstacles.
+- It tests first whether it can move the wheel, and leaves the driving to the game's driver if it can't.
+- It learns how each model of car handles and remembers it.
+- It notices when the game's driver takes the controls back, and then takes that driver off the job.
+- It asks the vehicle itself for its size when the game doesn't give one for its model.
+- Drive recordings show what the mod's own driver planned and did.
+
+**1.0.2 (test version)** follows a second test drive, in which the car stayed on a narrow shoulder and hit the end of a median:
+
+- Speed 4 no longer takes the shoulder for a lane. It passes on the other side, or waits for an opening.
+- A gap in a median no longer counts as a lane: the space has to stay free further ahead.
+- If the car ends up beside the road next to another vehicle, it drops back so that it can merge.
+- The shoulder is only used to get around slow traffic, below about 60 km/h.
+- Between two walls, such as toll booths, it is told not to change lanes.
+- It brakes later for things that only a corner of the car would touch.
+
+**1.0.1 (test version)** changes Speed 4, after a crash into a guardrail in 1.0.0:
+
+- It checks the car's own path for solid objects and slows down for them.
+- A gap beside the car is forgotten within about a third of a second, not a full second, so the end of a median is noticed sooner.
+- No nitrous when something solid is ahead, or when the car is off the road.
+- It is only allowed into oncoming lanes where there really is a lane on the left.
+- Crashes are detected more reliably, and drive recordings show solid objects ahead.
+
+These changes have only been tested in a simulation so far.
 
 **1.0.0** is the first public release. Private versions before it used higher numbers, up to 5.0, so some comments in the code mention those.
 

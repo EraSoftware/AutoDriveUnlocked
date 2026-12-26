@@ -119,11 +119,163 @@ static void drive(World& w, double dt) {
     roll(1);
 }
 
+// Whether one of the solid things is in the half of the car that goes first.
+static bool drivesInto(const World& w, double v) {
+    const double c = std::cos(w.course), s = std::sin(w.course), half = w.car.width / 2, front = v > 0 ? w.car.length / 2 : 0, back = v > 0 ? 0 : -w.car.length / 2;
+    for (int i = 0; i < w.nsolids; i++) {
+        const World::Solid& o = w.solids[i];
+        const double ax = (o.ax - w.x) * c + (o.ay - w.y) * s, ay = (o.ay - w.y) * c - (o.ax - w.x) * s, bx = (o.bx - w.x) * c + (o.by - w.y) * s, by = (o.by - w.y) * c - (o.bx - w.x) * s;
+        double from = 0, to = 1;  // how much of it is inside
+        const auto within = [&](double a, double b, double low, double high) {
+            if (std::fabs(b - a) < 1e-9) { if (a < low || a > high) from = 2; return; }
+            const double k = (low - a) / (b - a), m = (high - a) / (b - a);
+            from = std::fmax(from, std::fmin(k, m)), to = std::fmin(to, std::fmax(k, m));
+        };
+        within(ax, bx, back, front), within(ay, by, -half, half);
+        if (from <= to) return true;
+    }
+    return false;
+}
+
+// A car with a wheel and pedals: what a plugin tells them counts, and else the game's driver moves them, when he has a task. He follows the road, and slows
+// down for its corners. The player drives like him, but with a heavy foot. Gas below 0 is the reverse gear.
+static void handDrive(World& w, double dt) {
+    if (w.task && (w.action || w.leg)) return drive(w, dt);
+    const auto told = [&](int i) { return w.toldFor[i] > 0; };
+    const bool his = w.task || w.plays;
+    if (w.nway && std::hypot(w.way[w.onWay].x - w.x, w.way[w.onWay].y - w.y) < 6 + std::fabs(w.v) / 3 && w.onWay < w.nway - 1) w.onWay++;
+    const double tx = w.nway ? w.way[w.onWay].x : w.x + 20 + w.v, ty = w.nway ? w.way[w.onWay].y : w.plays ? 3 * std::sin(T) : 0;
+    const double k[] = {0.2, 0.18, 0.15, 0.085, 0.065, 0.06, 0.057, 0.055, 0.052, 0.05, 0.05, 0.05}, at = std::fmin(std::fabs(w.v) / 5, 10.99);  // as in pilot.h
+    const double full = (k[int(at)] + (k[int(at) + 1] - k[int(at)]) * (at - int(at))) * w.car.turns, off = std::remainder(std::atan2(ty - w.y, tx - w.x) - w.course, 2 * std::acos(-1.));
+    const double wheel = std::fmax(-1, std::fmin(1, 2 * std::sin(off) / std::fmin(20 + std::fabs(w.v), std::fmax(20, std::hypot(tx - w.x, ty - w.y))) / full));
+    const double steer = told(0) ? w.told[0] : his ? wheel : 0, most = w.car.holds / std::fmax(w.v * w.v, 9);
+    const double means = w.plays ? 32 + 6 * std::sin(T / 3) : std::fmin(w.tv, w.nway ? 25 : 99);
+    const double gas = told(1) ? w.told[1] : !his ? 0 : w.v < means ? 1 : 0, brake = w.noBrakes ? 0 : told(2) ? w.told[2] : !his ? 0 : w.v > means + 1 ? .6 : 0;
+    w.steerNow = float(steer), w.gasNow = float(gas), w.brakeNow = float(brake);
+    w.bend += float((std::fmax(-most, std::fmin(most, steer * full)) - w.bend) * std::fmin(1, dt / .13));
+    const double strong = brake < .25 ? 1.6 * brake : brake < .5 ? .4 + 1.8 * (brake - .25) : .85 + .3 * (brake - .5);
+    const double stops = (w.car.brakes * strong + (told(3) && w.told[3] > .5 ? 6 : 0) + .4) * dt, pulls = gas >= 0 ? 5.5 * std::fmax(0.05, 1 - std::fabs(w.v) / 62) * w.car.pulls * gas * (w.boosted ? 2.5 : 1) : w.v > -7 ? 4 * gas : 0;
+    double v = w.v + pulls * dt;
+    v = gas == 0 && std::fabs(v) < stops ? 0 : v - std::copysign(std::fmin(stops, std::fabs(v)), v);
+    // What stands in its way stops it.
+    if (w.railEnd && v * std::cos(w.course) != 0) {
+        const double nose = w.x + std::copysign(w.car.length / 2, v) * std::cos(w.course), side = w.y + std::copysign(w.car.length / 2, v) * std::sin(w.course);
+        if (nose > w.railFrom && nose < w.railTo && side + w.car.width / 2 > w.railY && side - w.car.width / 2 < w.railEnd) v = 0, w.v = 0;
+    }
+    if (v != 0 && drivesInto(w, v)) {
+        if (std::fabs(w.v) > 1) w.hits++, w.hardest = std::fmax(w.hardest, std::fabs(w.v));
+        v = 0;
+    }
+    w.v = float(v), w.turning = float(w.bend * v), w.course += float(w.turning * dt);
+    w.x += float(std::cos(w.course) * v * dt), w.y += float(std::sin(w.course) * v * dt);
+    for (float& f : w.toldFor) f = float(f - dt);
+}
+
 // The game's own auto-drive, in the cinematic camera.
 static void gameDrives(World& w, double dt) {
     if (g_gameMeans) w.v = float(std::fmin(std::fmax(g_gameMeans(), w.v - 2.5 * dt), w.v + 2.5 * dt));
     else w.v = w.nativeV;
     w.x += float(w.v * dt);
+}
+
+// ---- Others who drive, and the GPS line --------------------------------------------------------------------------
+
+static const World::Way* roadOf(const World& w, int road, int* n) { return *n = std::abs(road) == 2 ? w.nside : w.nway, std::abs(road) == 2 ? w.side : w.way; }
+
+// Whether two cars touch, each with its middle, the way it points, and half its length and width.
+struct Box { double x, y, gx, gy, l, w; };
+static bool touch(const Box& a, const Box& b) {
+    for (const auto& [x, y] : {std::pair{a.gx, a.gy}, {-a.gy, a.gx}, {b.gx, b.gy}, {-b.gy, b.gx}}) {
+        const auto reach = [&](const Box& c) { return c.l * std::fabs(c.gx * x + c.gy * y) + c.w * std::fabs(c.gx * y - c.gy * x); };
+        if (std::fabs((b.x - a.x) * x + (b.y - a.y) * y) > reach(a) + reach(b)) return false;
+    }
+    return true;
+}
+static Box boxOf(const World& w) { return {w.x, w.y, std::cos(w.course), std::sin(w.course), w.car.length / 2, w.car.width / 2}; }
+
+// They keep to their lane, and brake for who is in front of them only when it takes 6 m/s2 by then. That is always enough for one who stands there or brakes,
+// and not for one who gets in their way.
+static void othersDrive(World& w, double dt) {
+    const Box own = boxOf(w);
+    for (int i = 0; i < w.ncars; i++) {
+        World::Car& c = w.cars[i];
+        if (!c.road) continue;
+        int n = 0;
+        const World::Way* p = roadOf(w, c.road, &n);
+        if (!c.along) c.along = spotOn(p, n, c.x, c.y).along;
+        const int goes = c.road > 0 ? 1 : -1;
+        double v = std::hypot(c.vx, c.vy), needs = 0;
+        bool close = false;
+        const auto ahead = [&](double along, double fast, double halfLength) {
+            const double far2 = goes * (along - c.along), gap = std::fmax(far2 - halfLength - 2.4 - 1.5, 0.05);
+            if (far2 > 0 && v > fast) needs = std::fmax(needs, (v * v - std::fmax(fast, 0) * std::fmax(fast, 0)) / (2 * gap));
+            if (far2 > 0 && gap < .3) needs = 99;
+            close |= far2 > 0 && gap < 1 + v / 2;
+        };
+        for (int j = 0; j < w.ncars; j++)
+            if (const World::Car& o = w.cars[j]; j != i && o.road == c.road && std::fabs(o.off - c.off) < 1.8) ahead(o.along, std::hypot(o.vx, o.vy), 2.4);
+        if (w.hands && std::hypot(w.x - c.x, w.y - c.y) < 200) {
+            const Spot me = spotOn(p, n, w.x, w.y);
+            const double along = std::fabs(me.gx * own.gx + me.gy * own.gy), across = std::fabs(me.gx * own.gy - me.gy * own.gx);
+            if (std::fabs(me.off - c.off) < own.w * along + own.l * across + 1.2) ahead(me.along, goes * w.v * (me.gx * own.gx + me.gy * own.gy), own.l * along + own.w * across);
+        }
+        v = needs > 6 ? std::fmax(v - std::fmin(1.1 * needs, 10) * dt, 0) : needs > 1 || close ? v : std::fmin(v + 2.5 * dt, std::fmax(c.means, v - 2.5 * dt));
+        c.along += float(goes * v * dt);
+        if (c.along <= 0 || c.along >= lengthOf(p, n)) {  // the road's end: on along the main one, or away
+            const Spot next = spotOn(w.way, w.nway, c.x, c.y);
+            if (c.road == 2 && std::fabs(next.off) < w.wide + 3) c.road = 1, c.along = next.along, c.off = next.off, p = roadOf(w, 1, &n);
+            else { c = {-9000, -900, 0, 0}; continue; }
+        }
+        Spot way;
+        const World::Way at = placeOn(p, n, c.along, c.off, &way);
+        c.x = at.x, c.y = at.y, c.nx = goes * way.gx, c.ny = goes * way.gy, c.vx = float(c.nx * v), c.vy = float(c.ny * v);
+    }
+}
+
+static void countHits(World& w) {
+    const Box own = boxOf(w);
+    for (int i = 0; i < w.ncars; i++) {
+        World::Car& c = w.cars[i];
+        const double v = std::hypot(c.vx, c.vy);
+        const bool touches = touch(own, {c.x, c.y, c.road ? c.nx : v > .5 ? c.vx / v : 1, c.road ? c.ny : v > .5 ? c.vy / v : 0, 2.4, 1});
+        if (touches && !c.touches) w.carHits++, w.backHits += w.v < -.3f;
+        c.touches = touches;
+    }
+}
+
+// The GPS line from a place on one of the roads to the pin, a point every 15 m: along that road, or back along the side road, and then along the main one.
+static void leads(World& w, int road, float along, bool back = false) {
+    w.nroute = w.passed = 0, w.offFor = 0;
+    const auto add = [&](const World::Way* p, int n, float from, float to) {
+        for (float s = from; w.nroute < int(std::size(w.route)); s += to > from ? 15.f : -15.f) {
+            const bool last = to > from ? s >= to : s <= to;
+            const World::Way at = placeOn(p, n, last ? to : s, 0);
+            if (!w.nroute || std::hypot(at.x - w.route[w.nroute - 1].x, at.y - w.route[w.nroute - 1].y) > 1) w.route[w.nroute++] = at;
+            if (last) break;
+        }
+    };
+    if (road == 2) {
+        const float end = back ? 0 : lengthOf(w.side, w.nside);
+        add(w.side, w.nside, along, end);
+        const World::Way at = placeOn(w.side, w.nside, end, 0);
+        along = spotOn(w.way, w.nway, at.x, at.y).along;
+        if (std::hypot(at.x - w.wx, at.y - w.wy) < 20) return;  // the pin is at its end
+    }
+    add(w.way, w.nway, along, spotOn(w.way, w.nway, w.wx, w.wy).along);
+}
+
+static void gpsGoesOn(World& w, double dt) {
+    if (!w.nroute && (w.patience || w.jumps) && w.nway) leads(w, 1, spotOn(w.way, w.nway, w.x, w.y).along);
+    if (!w.nroute) return;
+    const float off = std::fabs(spotOn(w.route + w.passed, w.nroute - w.passed, w.x, w.y).off);
+    while (w.passed < w.nroute - 2 && std::fabs(spotOn(w.route + w.passed + 1, w.nroute - w.passed - 1, w.x, w.y).off) <= off + .01f &&
+           std::hypot(w.route[w.passed + 1].x - w.x, w.route[w.passed + 1].y - w.y) < 60) w.passed++;
+    w.shift = w.jumps ? float(4 * std::lround(std::sin(std::floor(T / w.jumps) * std::acos(0.)))) : 0;
+    w.offFor = off > 15 ? w.offFor + float(dt) : 0;
+    if (!w.patience || w.offFor < w.patience) return;
+    const Spot main = spotOn(w.way, w.nway, w.x, w.y), side = w.nside ? spotOn(w.side, w.nside, w.x, w.y) : Spot{0, 1e9f, 1, 0};
+    const bool bySide = std::fabs(side.off) - w.sideWide < std::fabs(main.off) - w.wide;
+    leads(w, bySide ? 2 : 1, bySide ? side.along : main.along, w.turnBack), w.reroutes++;
 }
 
 // ---- Time ----------------------------------------------------------------------------------------------------------
@@ -142,6 +294,7 @@ static bool step(double seconds, std::function<bool()> condition = nullptr) {
         World& w = *W;
         T += dt, g_time += LONGLONG(6000000 * dt);
         if (w.frozen) w.v = 0;
+        else if (w.hands) handDrive(w, dt);
         else if (w.task) drive(w, dt);
         else if (w.blocked) w.v = 0;
         else if (w.native) gameDrives(w, dt);
@@ -156,10 +309,12 @@ static bool step(double seconds, std::function<bool()> condition = nullptr) {
             ducked = 0, done = false;
         }
         w.exitOff = false;
+        othersDrive(w, dt), gpsGoesOn(w, dt);
         for (int c = 0; c < w.ncars; c++) {
-            w.cars[c].x += float(w.cars[c].vx * dt), w.cars[c].y += float(w.cars[c].vy * dt);
+            if (!w.cars[c].road) w.cars[c].x += float(w.cars[c].vx * dt), w.cars[c].y += float(w.cars[c].vy * dt);
             g_touched |= std::fabs(w.cars[c].x - w.x) < 4.6 && std::fabs(w.cars[c].y - w.y) < 1.9;
         }
+        if (w.hands) countHits(w);
         simTick();
         if (condition && i % int(g_fps / 10) == 0 && condition()) return true;
     }
@@ -201,6 +356,7 @@ static void run(const char* name, void (*f)()) {
     }
     g_why = nullptr, W->errors = 0;
     f();
+    if (const char* all = getenv("LOGS")) if (FILE* out = fopen(all, "a")) fprintf(out, "== %s\n%s\n", name, logText().c_str()), fclose(out);
     g_gameMeans = nullptr, g_limitAt = nullptr;
     if (!g_why && W->errors) g_why = "bad native calls";
     if (!g_why && !W->missing && has("FAILED")) g_why = "FAILED in the log";

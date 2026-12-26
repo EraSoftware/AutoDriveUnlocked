@@ -317,7 +317,7 @@ void traffic4() {
     check(lately.least() > 18 && lately.least() < 21 && lately.most() == 29, "the last second, and nothing from before it");
     Widest widest;
     widest.add(0, wide);
-    const Room pole = widest.add(0.5, left), rail = widest.add(1.2, left);
+    const Room pole = widest.add(0.2, left), rail = widest.add(0.5, left);
     check(pole.free[1] == 2 * kLane && rail.free[1] == 0 && rail.road[0] == kLane, "a pole on the right closes nothing, a rail does");
 }
 

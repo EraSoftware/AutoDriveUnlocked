@@ -21,12 +21,13 @@ Windows*|MINGW*) cxx=g++ wine= ;;
     ;;
 esac
 build() { $cxx -std=c++20 -static -isystem "$sdk" -I. "$@"; }
-mkdir "$out/bin" "$out/rules" "$out/drift"
+mkdir "$out/bin" "$out/rules" "$out/drift" "$out/driver"
 build -O1 -o "$out/bin/cases.exe" cases.cpp &
 build -O1 -shared -o "$out/bin/ViceHook.dll" fake_vicehook.cpp &
 build -O1 -shared -DOLD_VICEHOOK -o "$out/bin/old.dll" fake_vicehook.cpp &
 build -O2 -o "$out/rules/rules_check.exe" rules_check.cpp &
 build -O2 -o "$out/drift/drift_check.exe" drift_check.cpp &
+build -O2 -o "$out/driver/pilot_check.exe" pilot_check.cpp &
 if [ -n "$3" ]; then
     mkdir "$out/vise"
     cp "$asi" "$out/vise/AutoDriveUnlocked.asi"
@@ -39,15 +40,17 @@ wait
 start() { (cd "$out/$1" && program=./$2 && shift 2 && { timeout 280 $wine "$program" "$@" > out.txt 2>&1 && echo 0 || echo 1; } > code.txt) & }
 start rules rules_check.exe
 start drift drift_check.exe
+start driver pilot_check.exe
 if [ -n "$3" ]; then cp "$out/bin/ViceHook.dll" "$out/vise/Sim.dll"; start vise vise_bridge.exe; fi
 for FPS in ${RATES:-60 22}; do
     export FPS
-    for part in controls calm fastest trips old none late hid; do
+    for part in controls calm fastest trips pilot old none late hid; do
         dir=$out/$part$FPS
         mkdir "$dir"
         cp "$asi" "$dir/AutoDriveUnlocked.asi"
         cp "$out/bin/cases.exe" "$dir/"
-        printf "[AutoDriveUnlocked]\nkey_drive=0xBA\n" > "$dir/AutoDriveUnlocked.ini"
+        # Only one part is for the plugin's own driver. In the others Speed 4 is the game's.
+        printf "[AutoDriveUnlocked]\nkey_drive=0xBA\nown_driver=%d\n" $([ $part = pilot ] && echo 1 || echo 0) > "$dir/AutoDriveUnlocked.ini"
         case $part in
         old) cp "$out/bin/old.dll" "$dir/ViceHook.dll" ;;
         none) ;;

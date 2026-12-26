@@ -100,6 +100,33 @@ static void controls() {
         W->allowed = false, step(.5);
         CHECK(says("Hold: Enable Auto Drive"));
     });
+    run("prompts: gone when none of their buttons is used for 15 s, back with the next press, which skips nothing", [] {
+        world("car", true, 60000, 0);
+        step(14);
+        CHECK(says("Hold: Enable Auto Drive"));
+        W->gas = true, step(3), W->gas = false;  // the player's own pedals are none of them
+        CHECK(!W->start.handle);
+        W->pad.buttons = B, step(.1), W->pad.buttons = 0, step(.3);
+        CHECK(says("Hold: Enable Auto Drive") && !W->task);
+        startAt(3);
+        CHECK(says("Hold: Disable Auto Drive") && lists("Speed 1 2 [3] 4") && W->skip.handle);
+        step(13);
+        CHECK(W->start.handle && W->speeds.handle && W->skip.handle);
+        step(4);
+        CHECK(!W->start.handle && !W->speeds.handle && !W->skip.handle && W->task && W->exitOff);
+        const float x = W->x;
+        W->pad.buttons = Y, step(.1), W->pad.buttons = 0, step(.5);  // it only brings them back
+        CHECK(W->start.handle && W->speeds.handle && W->skip.handle && !W->fade && W->task && W->x - x < 100);
+        step(17);
+        CHECK(!W->speeds.handle);
+        l2(), step(.4);
+        CHECK(lists("Speed 1 [2] 3 4"));
+        step(17), press(DRIVE), step(1.5);
+        CHECK(!W->task && says("Hold: Enable Auto Drive"));  // the hold works all the time
+        setting("prompts_stay_s", "0"), restart(), step(30);
+        CHECK(says("Hold: Enable Auto Drive"));
+        setting("prompts_stay_s", nullptr), restart();
+    });
     run("prompt: comes back when a save load drops it", [] {
         world("car", true, 6000, 0);
         step(3);
@@ -649,7 +676,7 @@ static void fastest() {
         W->nitrous = true, W->top = 95, W->gasNow = 1, startAt(3), step(5);
         CHECK(!W->boosts);
         r2();
-        CHECK(step(20, [] { return W->v > 96; }) && W->boosts > 1.6 * g_fps && has("nitrous lit"));
+        CHECK(step(20, [] { return W->v > 96; }) && W->boosts > 1.6 * g_fps && has("nitrous for"));
         const int all = W->boosts;
         step(3);
         CHECK(W->boosts == all);  // it can't make the car any faster now
@@ -935,6 +962,100 @@ static void fastest() {
         step(5);
         CHECK(!(W->style & kOncoming) && W->v > 40);
     });
+    // The crash of 1.0.0: past a slower car on the median, with nitrous, and into the guardrail that the median ends at.
+    static const auto median = [](float side) {
+        world("car", true, 60000, 0);
+        W->y = side, W->wy = side, W->top = 34, W->nitrous = true, W->gasNow = 1, W->v = 30;
+        W->railFrom = 1500, W->railTo = 1540, W->railY = 4.2f, W->railEnd = 9;
+    };
+    run("Speed 4 slows down for a guardrail that a median ends at, and lights no nitrous before it", [] {
+        median(0), W->ncars = 1, W->cars[0] = {1250, 0, 17, 0}, W->line = 0;
+        W->nway = 3, W->way[0] = {-1, 0}, W->way[1] = {3000, 0}, W->way[2] = {60000, 0}, W->wy = 0;
+        startAt(4);
+        // The driver goes past on the left, as the game's did, and stays there.
+        double at = 0;
+        int boosts = -1;
+        CHECK(step(90, [&] {
+            if (W->x > 1200) W->y = 3.6f;
+            if (W->x > 1440 && boosts < 0) boosts = W->boosts;
+            at = W->v;
+            return W->x > 1497;
+        }));
+        printf("     %.0f km/h at the rail, %d presses of the nitrous in the last 60 m\n", at * 3.6, W->boosts - boosts);
+        CHECK(at < 16 && W->boosts == boosts && has("something solid"));
+        W->railEnd = 0;
+        CHECK(step(20, [] { return W->v > 38; }));  // and goes on as before behind it
+    });
+    run("Speed 4 isn't held up by a rail beside his lane, a cone, a person or a car in the next lane", [] {
+        median(0), W->railFrom = 900, W->railTo = 9000, W->railY = 1.6f;
+        W->nthings = 2, W->things[0] = {2500, 0, 'c'}, W->things[1] = {3200, .3f, 'p'}, W->ncars = 1, W->cars[0] = {3000, -3.6f, 0, 0};
+        startAt(4);
+        CHECK(step(90, [] { return W->x > 1000; }));
+        float least = 999;
+        step(60, [&] { return least = std::fmin(least, W->tv), W->x > 4000; });
+        printf("     asked for at least %.0f km/h\n", least * 3.6);
+        CHECK(least > 40 && !has("something solid"));
+    });
+    run("Speed 4 lights no nitrous on the way into something solid, nor beside the road", [] {
+        static const auto presses = [](float side, float rail, float wide) {  // in a second at 130 km/h, with a lot more speed to gain
+            median(0), W->top = 95, W->railEnd = rail, W->wide = wide, W->pull = .5f;
+            startAt(4), W->y = side, W->x = 1445, W->v = 36, step(.3), W->boosts = 0, step(.5);
+            const int all = W->boosts;
+            steer();
+            return all;
+        };
+        const int open = presses(3.6f, 0, 0), rail = presses(3.6f, 9, 0), lane = presses(0, 0, 2), beside = presses(3.6f, 0, 2);
+        printf("     presses: %d on an open road, %d before a rail, %d in the lane, %d beside the road\n", open, rail, lane, beside);
+        CHECK(open > 0 && !rail && lane > 0 && !beside);
+    });
+    // The second drive of 1.0.1: a van in the left lane, a truck in the right one, and a shoulder on the left that a median ends.
+    run("Speed 4 doesn't take the shoulder for a lane, and passes on the right as soon as that is free", [] {
+        world("car", true, 60000, 0);
+        W->top = 60, W->wide = 5.5f, W->ncars = 3;
+        startAt(4);
+        // He comes up at 104 km/h. The others drive 86: a van 25 m ahead in the left lane, and trucks in the two on the right, or gone.
+        static const auto asked = [](bool truck) {
+            W->y = 3.6f, W->v = 24;
+            W->cars[0] = {W->x + 25, 3.6f, 24, 0};
+            for (int i : {1, 2}) W->cars[i] = {truck ? W->x + 5 : W->x - 3000, i == 1 ? 0 : -3.6f, 24, 0};
+            float most = 0;
+            step(1, [&] { return W->y = 3.6f, W->v = 24, false; });
+            W->styles = 0;
+            for (int i = 0; i < 3; i++) if (i == 0 || truck) W->cars[i].x = W->x + (i ? 5 : 25);
+            step(1, [&] { return most = W->tv, W->y = 3.6f, W->v = 29, false; });
+            return most * 3.6;
+        };
+        const double shut = asked(true);
+        const bool wild = W->styles & (kOncoming | kRoadside);
+        const double open = asked(false);
+        printf("     asked for %.0f km/h behind a van at 86, and for %.0f once the lane on the right is free\n", shut, open);
+        ownWay(true);
+        CHECK(shut < 110 && !wild && open > 120);
+    });
+    run("Speed 4 beside the road falls back behind the one next to him", [] {
+        world("car", true, 60000, 0);
+        W->top = 60, W->wide = 5.5f, W->ncars = 1, W->nitrous = true;
+        startAt(4), W->y = 7.4f, W->v = 24, W->cars[0] = {W->x + 8, 3.6f, 24, 0}, step(1);
+        CHECK(W->tv < 22 && !(W->style & kOncoming));
+        W->y = 3.6f, W->cars[0].x = W->x + 200, step(1);
+        const float then = W->tv;
+        ownWay(true);
+        CHECK(then > 40);
+    });
+    run("Speed 4 isn't told to change lanes between two walls, and is again behind them", [] {
+        world("car", true, 60000, 0);
+        W->top = 60, startAt(4), step(1);
+        CHECK(W->style & 0x100000);
+        W->wall = 1.5f, step(1);
+        CHECK(!(W->style & 0x100000));
+        W->wall = 0, step(1);
+        CHECK(W->style & 0x100000);
+    });
+    run("Speed 4 slows down for a post that stands in his lane", [] {
+        median(0), W->railEnd = 0, W->nthings = 1, W->things[0] = {1500, 0, 'o'};
+        startAt(4);
+        CHECK(step(90, [] { return W->x > 1494; }) && W->v < 16 && has("something solid"));
+    });
     run("an oncoming car in its own lane is no reason to slow down", [] {
         world("car", true, 60000, 0);
         W->ncars = 1, W->cars[0] = {2500, 3.6f, -25, 0}, startAt(4), step(12);
@@ -959,7 +1080,7 @@ static void fastest() {
             W->limit = 15, startAt(speed), step(6);
             W->blocked = true;
             const double from = T;
-            CHECK(step(20, [] { return !W->task && !W->action; }));
+            CHECK(step(20, [] { return !W->task && !W->action && W->takeOver.handle; }));
             step(.3);
             printf("     Speed %d: %d tries to back up, over to the player after %.1f s\n", speed, back(), T - from);
             CHECK(T - from > 9.5 && T - from < 14 && back() == 2 && has("the task once more"));
@@ -1378,6 +1499,517 @@ static void trips() {
     });
 }
 
+// ---- Speed 4's own driver ------------------------------------------------------------------------------------------
+
+// A car with wheel and pedals, on a road to the east that is 12 m wide. `ways`: how a plugin can tell them something, the sum of 1 << way.
+enum { kStraight = 1, kNative, kNativeBrakes, kPad, kTaken, kOther, kEnd };
+static const World::Made kPickup = {1, 18, 12, 1, 5.6f, 2.1f, 1.8f};
+static void wheels(int ways = 1 << kStraight, World::Made car = kPickup, float length = 6000) {
+    world("car", true, length, 0);
+    W->hands = ways, W->car = car, W->turner = true, W->wide = 6, W->line = 14, W->cutLine = true;
+}
+static bool ownDrives(double seconds = 60) { return log(seconds, "own driver on"); }
+static void forgetCar() {
+    for (const char* name : {"hands", "hands_flipped", "car_abcdef0123456789"}) setting(name, nullptr);
+    world("car", false), restart();
+}
+static double g_widest;  // m from the middle of the road, since it was set to 0
+static bool g_he;        // the game's driver had something to do since then
+static bool rides(double seconds, std::function<bool()> until) {
+    g_widest = 0, g_he = false;
+    return step(seconds, [=] { g_widest = std::fmax(g_widest, offRoad(*W, W->x, W->y)), g_he |= W->task; return until(); });
+}
+
+// A main road of its own, and the GPS line along it as the game has it: made anew from the car's place when that has been off it for `patience` s.
+static void mainRoad(std::initializer_list<World::Way> way, float patience) {
+    W->line = 0, W->cutLine = false, W->nway = int(way.size()), W->onWay = 1, W->patience = patience;
+    std::copy(way.begin(), way.end(), W->way), W->wx = W->way[W->nway - 1].x, W->wy = W->way[W->nway - 1].y;
+}
+static void sideRoad(std::initializer_list<World::Way> way, float wide) { W->nside = int(way.size()), W->sideWide = wide, std::copy(way.begin(), way.end(), W->side); }
+static void post(float x, float y) { W->solids[W->nsolids++] = {x, y, x, y}; }
+static void barrier(float ax, float ay, float bx, float by) { W->solids[W->nsolids++] = {ax, ay, bx, by}; }
+static void joins(int road, float x, float off, float v, float means) {  // another car, on one of the roads
+    World::Car& c = W->cars[W->ncars++];
+    int n = 0;
+    const World::Way* p = roadOf(*W, road, &n);
+    c = {}, c.road = road, c.off = off, c.means = means, c.along = spotOn(p, n, x, std::abs(road) == 2 ? p[0].y : 0).along;
+    Spot way;
+    const World::Way at = placeOn(p, n, c.along, off, &way);
+    const float goes = road > 0 ? 1 : -1;
+    c.x = at.x, c.y = at.y, c.nx = goes * way.gx, c.ny = goes * way.gy, c.vx = c.nx * v, c.vy = c.ny * v;
+}
+// What a passenger would say about a drive, since the last start().
+static struct Ride {
+    double least, longest, back, hard, beside, from, x, y;  // m/s once it was fast; s that it stood at a time; m backwards; the brakes; m beside any road
+    double stands;
+    bool fast;
+    int hits, carHits, backHits, reroutes;
+    void start() { *this = {}, least = 99, from = T, x = W->x, y = W->y, hits = W->hits, carHits = W->carHits, backHits = W->backHits, reroutes = W->reroutes; }
+    void look() {
+        fast |= W->v > 40 / 3.6;
+        if (fast) least = std::fmin(least, W->v);
+        stands = std::fabs(W->v) < .5 ? stands + .1 : 0, longest = std::fmax(longest, stands), back += std::fmax(-W->v, 0) * .1, hard = std::fmax(hard, W->brakeNow);
+        double off = offRoad(*W, W->x, W->y) - W->wide;
+        if (W->nside) off = std::fmin(off, std::fabs(spotOn(W->side, W->nside, W->x, W->y).off) - W->sideWide);
+        beside = std::fmax(beside, off);
+    }
+    int solid() const { return W->hits - hits; }
+    int others() const { return W->carHits - carHits; }
+    void print(const char* what) const {
+        printf("     %s: %.0f s, %.0f km/h at least, stood for %.1f s, %.1f m backwards, brakes %.2f, %.1f m beside the road; hit %d things (%.0f km/h) and %d cars, %d of them backwards; %d new lines\n", what, T - from,
+               least * 3.6, longest, back, hard, beside, solid(), W->hardest * 3.6, others(), W->backHits - backHits, W->reroutes - reroutes);
+    }
+} g_ride;
+static bool goesOn(double seconds, std::function<bool()> until) {
+    return step(seconds, [=] { g_ride.look(); return until(); });
+}
+// A motorway with an exit lane on its right, from 250 to 830 m. There the ramp splits off, behind a gore with posts and a barrier; it goes 100 m away, and comes back to the motorway
+// at 2400 m. In the lane beside the exit lane there is a long row of cars with 72 km/h, too close to each other to get in between, and two more come up from behind in the exit lane.
+static void exitLane(float patience) {
+    forgetCar(), setting("hands", "1"), restart(), wheels();
+    mainRoad({{-1, 0}, {4000, 0}}, patience);
+    sideRoad({{250, -8.6f}, {830, -8.6f}, {930, -19}, {1030, -36}, {1130, -60}, {1280, -92}, {1450, -104}, {1800, -104}, {1950, -92}, {2100, -60}, {2200, -36}, {2300, -19}, {2400, -8.6f}, {2700, -6}}, 2.6f);
+    post(858, -7.4f), post(864, -7.6f), post(870, -7.9f), barrier(876, -8.3f, 930, -11.5f), barrier(930, -11.5f, 980, -16);
+    W->limit = 30;
+}
+static void rowOfCars(float from, int many) {
+    for (int i = 0; i < many; i++) joins(1, from + 13 * float(i), -3.6f, 20, 20);
+}
+static void pilot() {
+    static const char* const names[] = {"", "straight to its controls", "by the native", "by the native, and that for the brakes", "as a controller", "after taking over its inputs", "by the native's second mode"};
+    static int way;
+    for (way = kStraight; way < kEnd; way++) {
+        char name[120];
+        snprintf(name, sizeof name, "own driver: finds out that the wheel is told %s, and drives there alone", names[way]);
+        run(name, [] {
+            forgetCar(), wheels(1 << way), startAt(4);
+            CHECK(ownDrives() && setting("hands") == std::to_string(way) && setting("hands_flipped") == "0");
+            CHECK(rides(60, [] { return W->v > 50; }) && g_widest < 4 && !g_he && W->toldWay == way);
+            CHECK(rides(200, [] { return has("You've arrived"); }) && !g_he && std::fabs(W->v) < 1 && std::fabs(W->x - W->wx) < 25);
+            step(1);
+            CHECK(!W->taken && !setting("car_abcdef0123456789").empty());
+        });
+    }
+    run("own driver: a car that turns far sharper than expected passes its test the first or the second time", [] {
+        forgetCar(), wheels(1 << kStraight, {2.5f, 14, 12, 1.3f, 5.4f, 2.1f, 1.5f}), startAt(4);
+        CHECK(rides(30, [] { return has("own driver on"); }));
+        printf("     %d whole tests, %.1f m aside at most\n", many(logText().substr(g_mark), "told to steer"), g_widest);
+        CHECK(many(logText().substr(g_mark), "told to steer") <= 2 && has("turns sharper than expected") && g_widest < 1.3);
+    });
+    run("own driver: a wheel that can't be told anything: it says so, and goes on at Speed 3", [] {
+        forgetCar(), wheels(1 << 20, kPickup, 9000), startAt(4);
+        CHECK(log(120, "can't move the wheel here") && step(2) && lists("Speed 1 2 [3] 4"));
+        CHECK(!has("own driver on") && setting("hands").empty() && !W->taken && W->task && has("way 6"));
+        r2();
+        CHECK(step(3) && lists("Speed 1 2 [3] 4"));  // once more, and it still can't
+        CHECK(log(600, "You've arrived"));
+    });
+    run("own driver: nitrous, a hit or a long frame during the test don't rule the right way out", [] {
+        forgetCar(), wheels(), W->nitrous = true, startAt(4);
+        CHECK(log(60, "told to steer") && W->boosts == 0);
+        W->hops = true, step(.4), W->hops = false;  // the test that is on right now is spoiled
+        CHECK(ownDrives() && setting("hands") == "1");
+    });
+    run("own driver: without a GPS line there is no Speed 4", [] {
+        forgetCar(), setting("hands", "1"), restart(), wheels(), W->noRoute = true, startAt(4);
+        CHECK(log(10, "Speed 4 needs a GPS line") && step(1) && lists("Speed 1 2 [3] 4") && W->task);
+        g_mark = logText().size(), W->noRoute = false, step(3), r2();
+        CHECK(ownDrives(5));
+        W->noRoute = true;
+        CHECK(log(80, "the GPS line is gone") && step(1) && !W->task && std::fabs(W->v) < 3);
+    });
+    run("own driver: speed buttons while it stops at the end don't leave the car alone", [] {
+        forgetCar(), setting("hands", "1"), restart(), wheels(1 << kStraight, kPickup, 900), startAt(4);
+        CHECK(ownDrives(5) && step(60, [] { return W->wx - W->x < 24; }));
+        l2(), r2();
+        CHECK(log(10, "You've arrived") && std::fabs(W->v) < 1);
+    });
+    run("own driver: controls that say yes to a car that doesn't listen aren't believed", [] {
+        forgetCar(), wheels(1 << kStraight, {.02f, 18, .5f, .05f, 5.6f, 2.1f, 1.8f}, 9000), startAt(4), W->v = 15;
+        CHECK(log(200, "the controls say yes, but the car doesn't do it") && !has("own driver on"));
+    });
+    run("own driver: steering that goes the other way round is noticed", [] {
+        forgetCar(), wheels(1 << kStraight, {-1, 18, 12, 1, 5.6f, 2.1f, 1.8f});
+        W->task = false, startAt(4);
+        CHECK(ownDrives() && setting("hands_flipped") == "1");
+        CHECK(rides(60, [] { return W->v > 45; }) && g_widest < 4);
+    });
+    run("own driver: it knows what it learned after a restart, and does without the test", [] {
+        forgetCar(), wheels(), startAt(4);
+        CHECK(ownDrives() && step(40));
+        steer(), restart(), wheels(), startAt(4);
+        CHECK(ownDrives(3) && logText().find("is known from before") != std::string::npos && !has("told to steer"));
+    });
+    run("own driver: another speed, steering and a reload end it at once, and the game's driver is back for Speed 3", [] {
+        forgetCar(), wheels(1 << kTaken), startAt(4);
+        CHECK(ownDrives() && step(1) && W->taken && !W->task);
+        l2();
+        CHECK(step(.3) && !W->taken && has("another speed") && W->task);
+        g_mark = logText().size(), r2();
+        CHECK(ownDrives() && step(.3) && W->taken && !W->task);
+        steer();
+        CHECK(!W->taken && !W->task && W->toldFor[0] <= 0);
+        reload(), step(.1), wheels(1 << kTaken), startAt(4);
+        CHECK(ownDrives() && step(.3) && W->taken);
+        reload(), step(.3);
+        CHECK(!W->taken);  // the next copy lets go of what this one held
+    });
+    // From a little sports car to a long truck.
+    static const struct { const char* name; World::Made car; double least; } cars[] = {
+        {"supercar", {1.5f, 26, 16, 1.6f, 4.6f, 2.05f, 1.2f}, 45}, {"compact", {1.3f, 15, 11, .7f, 3.8f, 1.75f, 1.45f}, 30}, {"off-roader", {.8f, 11, 9, .7f, 5, 2.15f, 2}, 30},
+        {"van", {.75f, 9, 8, .5f, 5.8f, 2.2f, 2.4f}, 25}, {"truck", {.55f, 8, 6, .35f, 8.5f, 2.5f, 3.2f}, 18}};
+    static int which;
+    for (which = 0; which < int(std::size(cars)); which++) {
+        char name[120];
+        snprintf(name, sizeof name, "own driver: a winding road with standing cars, in a %s", cars[which].name);
+        run(name, [] {
+            forgetCar(), wheels(1 << kStraight, cars[which].car), W->line = 0, W->cutLine = false;
+            W->nway = 60, W->onWay = 1;
+            // Straight at first, for the test.
+            const auto mid = [](float x) { return 24 * std::sin(std::fmax(0.f, x - 400) / 40 * .22f); };
+            for (int i = 0; i < 60; i++) W->way[i] = {-1 + 40.f * float(i), mid(-1 + 40.f * float(i))};
+            W->wx = W->way[59].x, W->wy = W->way[59].y;
+            W->ncars = 3;
+            for (int i = 0; i < 3; i++) W->cars[i] = {650 + 500.f * float(i), mid(650 + 500.f * float(i)) + (i % 2 ? 2.4f : -2.4f), 0, 0};
+            startAt(4);
+            CHECK(ownDrives());
+            static double nearest;
+            const double from = T, x = W->x;
+            nearest = 99;
+            CHECK(rides(200, [] { for (int i = 0; i < 3; i++) if (std::fabs(W->cars[i].x - W->x) < (W->car.length + 4) / 2) nearest = std::fmin(nearest, std::fabs(W->cars[i].y - W->y) - W->car.width / 2 - 1); return W->x > 2100; }));
+            printf("     %.0f km/h, %.1f m off the middle at most, %.1f m beside the cars at least\n", (W->x - x) / (T - from) * 3.6, g_widest, nearest);
+            CHECK(g_widest < 5.8 && nearest > 0 && !g_he && (W->x - x) / (T - from) > .5 * cars[which].least);
+        });
+    }
+    run("own driver: around a post, a standing person and the end of a guardrail, and past slower cars", [] {
+        forgetCar(), wheels(), startAt(4);
+        CHECK(ownDrives());
+        const float x = W->x;
+        W->things[0] = {x + 400, .2f, 'o'}, W->things[1] = {x + 800, -.5f, 'p'}, W->nthings = 2;
+        W->railFrom = x + 1200, W->railTo = x + 1260, W->railY = -.5f, W->railEnd = 12;
+        W->ncars = 2, W->cars[0] = {x + 1700, 0, 15, 0}, W->cars[1] = {x + 1900, -3.6f, 15, 0};
+        static double nearest;
+        nearest = 99;
+        CHECK(rides(200, [x] {
+            for (int i = 0; i < 2; i++) if (std::fabs(W->things[i].x - W->x) < 3) nearest = std::fmin(nearest, std::fabs(W->things[i].y - W->y) - 1.05);
+            if (W->x > W->railFrom - 2 && W->x < W->railTo + 2) nearest = std::fmin(nearest, W->railY - W->y - 1.05);
+            return W->x > x + 3600;
+        }));
+        printf("     %.1f m beside them at least, %.1f m off the middle at most\n", nearest, g_widest);
+        CHECK(nearest > 0 && !g_touched && g_widest < 6.5 && !g_he);
+    });
+    run("own driver: a right angle at the end of a fast stretch, by itself", [] {
+        forgetCar(), wheels(), W->line = 0, W->cutLine = false, W->nway = 3, W->onWay = 1;
+        const World::Way corner[] = {{-1, 0}, {1500, 0}, {1500, 3000}};
+        std::copy(corner, corner + 3, W->way), W->wx = 1500, W->wy = 3000, startAt(4);
+        CHECK(ownDrives());
+        static double fastest, inIt, outside;
+        fastest = outside = 0, inIt = 99;
+        CHECK(rides(120, [] {
+            fastest = std::fmax(fastest, W->v), outside = std::fmax(outside, std::fmax(double(-W->y), W->x - 1500.));
+            if (W->y > 1 && W->y < 25) inIt = std::fmin(inIt, W->v);
+            return W->y > 200;
+        }));
+        printf("     %.0f km/h before it, %.0f in it, %.1f m wide of the middle of the road at most, and %.1f m to the inside of the corner\n", fastest * 3.6, inIt * 3.6, outside, g_widest);
+        CHECK(outside < 2 && g_widest < 8 && !g_he && fastest > 35);
+        CHECK(log(200, "You've arrived"));
+    });
+    run("own driver: a wheel that stops to answer is noticed at once, and the game's driver gets the car", [] {
+        forgetCar(), wheels(1 << kStraight, kPickup, 20000), W->line = 0, W->cutLine = false, W->nway = 80, W->onWay = 1;
+        for (int i = 0; i < 80; i++) W->way[i] = {-1 + 40.f * float(i), i < 10 ? 0 : float(24 * std::sin((i - 10) * .22))};
+        W->wx = W->way[79].x, W->wy = W->way[79].y, startAt(4);
+        CHECK(ownDrives() && step(8));
+        W->hands = 1 << 7;  // the car still is driven by its wheel, but nothing that the plugin tells it arrives
+        const double from = T;
+        CHECK(log(5, "any more"));
+        printf("     after %.1f s\n", T - from);
+        CHECK(step(6, [] { return W->task; }));
+    });
+    run("own driver: brakes that stop to answer are noticed, and that way isn't used again", [] {
+        forgetCar(), wheels(), startAt(4);
+        CHECK(ownDrives() && step(8));
+        W->noBrakes = true, W->railFrom = W->x + 230, W->railTo = W->railFrom + 60, W->railY = -20, W->railEnd = 20;
+        CHECK(log(30, "the brakes don't answer"));
+        W->railFrom = W->x + 700, W->railTo = W->railFrom + 60;  // and once more something to brake for
+        CHECK(step(60, [] { return many(logText().substr(g_mark), "the brakes don't answer") > 1 || W->x > W->railFrom - 20; }));
+        W->railEnd = 0;
+        CHECK(log(200, "can't move the wheel here") && step(3) && W->task && setting("hands").empty());
+    });
+    // In the game a ray names no car that is far away: it looks like a part of the map that stands there, and was remembered as a wall for 40 s.
+    run("own driver: cars far away that the game doesn't name leave no walls behind on the road", [] {
+        for (const bool listed : {false, true}) {
+            forgetCar(), setting("hands", "1"), restart(), wheels();
+            W->named = 60, W->sight = 60, W->otherList = !listed, W->seated = true;
+            // One lane between two walls, and cars all along it that go as fast as cars are there.
+            W->wall = 3.2f, W->ncars = 12;
+            for (int i = 0; i < 12; i++) W->cars[i] = {50 + 37.f * float(i), 0, 22, 0};
+            startAt(4);
+            CHECK(ownDrives(5) && step(12));
+            static double least;
+            least = 99;
+            const float x = W->x;
+            const double from = T;
+            CHECK(rides(90, [x] { least = std::fmin(least, W->v); return W->x > x + 1500; }));
+            printf("     %s: %.0f km/h on average, %.0f at least, %.1f m off the middle at most\n", listed ? "in the game's list" : "in no list", 1500 / (T - from) * 3.6, least * 3.6, g_widest);
+            CHECK(least > 14 && !has("has to get out of something") && !g_he && !g_touched);
+            steer();
+        }
+    });
+    run("own driver: something that was seen there but isn't there any more doesn't hold it up", [] {
+        forgetCar(), setting("hands", "1"), restart(), wheels(), startAt(4);
+        CHECK(ownDrives(5) && step(6));
+        // Across the whole road, where it looks for the first time next, and gone soon after that.
+        W->railFrom = W->x + 226, W->railTo = W->railFrom + 14, W->railY = -20, W->railEnd = 20;
+        CHECK(step(1));
+        const float x = W->x;
+        W->railEnd = 0;
+        static double least;
+        least = 99;
+        CHECK(rides(20, [x] { least = std::fmin(least, W->v); return W->x > x + 400; }));
+        printf("     %.0f km/h at least\n", least * 3.6);
+        CHECK(least > 18);
+    });
+    run("own driver: where it still takes the road for blocked, but nothing is there, it feels its way through", [] {
+        forgetCar(), setting("hands", "1"), restart(), wheels(), W->ghost = 500, startAt(4);
+        CHECK(ownDrives(5) && step(60, [] { return W->x > 430; }));
+        const double from = T;
+        CHECK(rides(60, [] { return W->x > 560; }) && has("the way is free after all") && !g_he);
+        printf("     %.0f s for 130 m\n", T - from);
+        CHECK(T - from < 25);
+    });
+    run("own driver: who sits in the car ahead is no obstacle", [] {
+        forgetCar(), setting("hands", "1"), restart(), wheels();
+        // It can't get past these, side by side, and stays behind them.
+        W->seated = true, W->ncars = 3, W->wall = 5.5f;
+        for (int i = 0; i < 3; i++) W->cars[i] = {160, 3.6f - 3.6f * float(i), 12, 0};
+        startAt(4);
+        CHECK(ownDrives(5) && step(20, [] { return W->v > 20; }));
+        static double hard, aside;
+        hard = aside = 0;
+        step(30, [] { hard = std::fmax(hard, W->brakeNow), aside = std::fmax(aside, std::fabs(W->y)); return false; });
+        printf("     behind cars at 43 km/h: brakes %.2f and %.1f m aside at most, and %.0f m behind them in the end\n", hard, aside, W->cars[0].x - W->x - 5);
+        CHECK(hard < .6 && aside < 1 && W->cars[0].x - W->x < 40 && !has("has to get out of something") && !g_touched);
+    });
+    run("own driver: it keeps the car when it turns more than it did before, and the controls say what they are told", [] {
+        forgetCar(), setting("hands", "1"), restart(), wheels(), W->line = 0, W->cutLine = false, W->nway = 60, W->onWay = 1;
+        // Straight on, and then long bends to both sides.
+        float x = -1, y = 0, way = 0;
+        for (int i = 0; i < 60; i++) W->way[i] = {x, y}, way += i < 20 ? 0 : (i / 20 % 2 ? 15 : -15) / 85.f, x += 15 * std::cos(way), y += 15 * std::sin(way);
+        W->wx = W->way[59].x, W->wy = W->way[59].y, startAt(4);
+        CHECK(ownDrives(5) && rides(60, [] { return W->onWay > 24; }));
+        W->car.turns = 2.6f;
+        CHECK(rides(90, [] { return W->onWay > 56; }));
+        printf("     %.1f m off the middle at most\n", g_widest);
+        CHECK(!has("tested again") && !has("own driver off") && !g_he && g_widest < 7.5);
+    });
+    run("own driver: the nitrous is held down as long as there is speed to gain", [] {
+        forgetCar(), setting("hands", "1"), restart(), wheels(1 << kStraight, kPickup, 20000), W->nitrous = true, W->top = 60, startAt(4);
+        CHECK(ownDrives(5));
+        static int lit, presses;
+        static bool was;
+        lit = presses = 0, was = false;
+        step(20, [] { return false; });
+        for (int i = 0; i < 20 * g_fps; i++) lit += W->boosted, presses += W->boosted && !was, was = W->boosted, step(1 / g_fps);
+        printf("     in all %d frames, %.1f s of the next 20 s, in %d goes; %.0f km/h\n", W->boosts, lit / g_fps, presses, W->v * 3.6);
+        CHECK(W->boosts > 4 * g_fps && presses < 4 && many(logText().substr(g_mark), "nitrous for") < 5);
+    });
+    run("own driver: nitrous that isn't at least half full isn't lit, and then it burns for longer", [] {
+        forgetCar(), setting("hands", "1"), restart(), wheels(1 << kStraight, kPickup, 40000), W->nitrous = W->tanked = true, W->tank = .05f, W->lowest = 1, W->top = 60, startAt(4);
+        CHECK(ownDrives(5));
+        step(2);
+        CHECK(!W->boosts && W->tank < .45f);
+        step(80);
+        printf("     lit at %.0f%% at least, %d times\n", 100 * W->lowest, many(logText().substr(g_mark), "nitrous for"));
+        CHECK(W->boosts && W->lowest > .48f && has("how full the nitrous is can be read") && has("% full to "));
+    });
+    run("own driver: a lane beside a drop is wide enough to go past somebody in", [] {
+        for (const float loaded : {0.f, 110.f}) {
+            forgetCar(), setting("hands", "1"), restart(), wheels(1 << kStraight, kPickup, 9000), W->top = 60, W->allRoad = true;
+            W->edge = 6.6f, W->loadedTo = loaded;  // of the lane whose middle is at 3.7 m, with 1 m of roadside
+            W->nsolids = 0, W->solids[W->nsolids++] = {-500, -2.6f, 9500, -2.6f};
+            W->ncars = 1, W->cars[0] = {W->x + 60, .3f, 26, 0}, W->v = 26;
+            startAt(4);
+            CHECK(ownDrives(5));
+            const double from = T;
+            CHECK(step(25, [] { return W->x > W->cars[0].x + 12; }));
+            printf("     past him after %.1f s, at %.0f km/h\n", T - from, W->v * 3.6);
+            CHECK(T - from < 13 && !W->hits && W->v > 32);
+        }
+    });
+    run("own driver: braking hard isn't taken for a hit, and a hit is", [] {
+        forgetCar(), setting("hands", "1"), restart(), wheels(1 << kStraight, {2.3f, 14, 14, 1.4f, 5.4f, 2.1f, 1.5f}, 9000), W->top = 60, startAt(4);
+        CHECK(ownDrives(5) && step(30, [] { return W->v > 40; }));
+        W->v -= 1.3f;  // as the game's speed jumps in one frame now and then
+        step(1);
+        CHECK(!has("hit something"));
+        W->nsolids = 1, W->solids[0] = {W->x + 60, -20, W->x + 60, 20};
+        step(1.2);
+        printf("     braked down to %.0f km/h\n", W->v * 3.6);
+        CHECK(!has("hit something") || W->hits);
+        W->nsolids = 0, step(6), W->v = std::fmax(W->v, 25.f), step(1), g_mark = logText().size(), W->v -= 8;
+        step(.5);
+        CHECK(has("hit something"));
+    });
+    run("own driver: a car whose model has no size is measured itself", [] {
+        forgetCar(), wheels(1 << kStraight, {.75f, 9, 8, .5f, 5.8f, 2.2f, 2.4f}), W->noSize = true, W->model = 0x1234567812345678ull, restart(), startAt(4);
+        CHECK(ownDrives() && logText().find("5.8 m long, 2.2 m wide") != std::string::npos);
+    });
+    run("own driver: from standing in front of a wall, back and around it", [] {
+        forgetCar(), setting("hands", "1"), restart(), wheels();
+        W->railFrom = 5, W->railTo = 9, W->railY = -2.5f, W->railEnd = 4;
+        startAt(4);
+        CHECK(ownDrives(5) && rides(60, [] { return W->x > 60; }));
+        printf("     %.1f m off the middle at most\n", g_widest);
+        CHECK(has("has to get out of something") && has("is back on its way") && !g_he && g_widest < 9);
+    });
+    run("own driver: from a field beside the road, facing away, back onto it", [] {
+        forgetCar(), setting("hands", "1"), restart(), wheels();
+        startAt(4);
+        CHECK(ownDrives(5) && step(5));
+        W->y = 19, W->course = 2.2f, W->v = 0;
+        CHECK(rides(60, [] { return std::fabs(W->y) < 5 && std::fabs(std::remainder(W->course, 6.2832)) < .3 && W->v > 10; }) && !g_he);
+        printf("     %.0f m from the road at most\n", g_widest);
+    });
+    // ---- Where the road divides
+    // First with a line that leads along the ramp from the start: that shows what it is like for one who knows the way. Then with one that stays on the motorway until the
+    // car has been off it for 3 s, and for 20 s: long after the ramp is out of sight of it.
+    static const struct { const char* name; float patience; } lines[] = {{"an exit lane and its ramp, where the GPS line leads along them", 0}, {"in the exit lane when the ramp splits off, it goes on along the ramp", 3},
+                                                                         {"on a ramp whose GPS line stays on the motorway for 20 s, it goes on along the ramp", 20}};
+    static int line;
+    for (line = 0; line < 3; line++) {
+        char name[120];
+        snprintf(name, sizeof name, "own driver: %s", lines[line].name);
+        run(name, [] {
+            exitLane(lines[line].patience), rowOfCars(330, 26), joins(2, 360, 0, 26, 27), joins(2, 330, 0, 26, 27);
+            W->x = 400, W->y = -8.6f, W->v = 27;
+            if (!line) leads(*W, 2, 150);
+            startAt(4);
+            CHECK(ownDrives(5));
+            g_ride.start();
+            const bool there = goesOn(60, [] { return W->x > 1500; });
+            const Ride ramp = g_ride;
+            ramp.print("until the ramp's middle");
+            const bool ends = there && goesOn(120, [] { return W->x > 3000; });
+            g_ride.print("until it is on the motorway again");
+            CHECK(there && ramp.least > 20 / 3.6 && ramp.back < .1 && (line != 1 || W->reroutes == 1));
+            CHECK(ends && !g_ride.solid() && !g_ride.others() && g_ride.back < .1 && g_ride.least > 20 / 3.6 && g_ride.beside < 1);
+            CHECK(log(60, "You've arrived"));
+        });
+    }
+    run("own driver: standing at the gore, half on the ramp and with a post in front of it, it gets away between two cars", [] {
+        exitLane(3), post(858, -8.4f);
+        W->x = 780, W->y = -8.6f, startAt(4);
+        CHECK(ownDrives(5));
+        W->x = 853.2f, W->y = -8.4f, W->course = -.1f, W->v = 0, W->bend = 0, W->hardest = 0;
+        joins(2, 815, 0, 22, 22), joins(2, 640, 0, 22, 22);
+        g_ride.start();
+        const bool away = goesOn(40, [] { return W->x > 880; });
+        g_ride.print("until it is past the gore");
+        const double took = T - g_ride.from;
+        const bool ends = away && goesOn(120, [] { return W->x > 3000; });
+        g_ride.print("until it is on the motorway again");
+        CHECK(away && took < 12 && ends && !g_ride.others() && W->hardest < 10 / 3.6 && g_ride.back < 15);  // it may touch the post, slowly
+    });
+    // The line turns off to the left at 700 m, and the road goes on straight. First with a line that goes straight on as well; then with one that only turns there when the car
+    // is 60 m before it and too fast; and then with cars that stand in all lanes of the road that it turns into.
+    static const char* const turns[] = {"a road that goes on straight by a junction, as its GPS line does", "a turn that it missed as it is too fast: straight on, and along the new line", "a turn that it missed as cars stand there: past them, or straight on and along the new line"};
+    static int turn;
+    for (turn = 0; turn < 3; turn++) {
+        char name[120];
+        snprintf(name, sizeof name, "own driver: %s", turns[turn]);
+        run(name, [] {
+            forgetCar(), setting("hands", "1"), restart(), wheels();
+            mainRoad({{-1, 0}, {700, 0}, {700, 2500}}, 3);
+            sideRoad({{-1, 0}, {1300, 0}, {1330, 8}, {1352, 30}, {1360, 60}, {1360, 1140}, {1352, 1170}, {1330, 1192}, {1300, 1200}, {704, 1200}}, 6);
+            if (turn < 2) leads(*W, 2, 1);
+            if (turn == 2) for (const float off : {-4.f, 0.f, 4.f}) joins(1, 700, off, 0, 0), W->cars[W->ncars - 1].along += 14;
+            startAt(4);
+            CHECK(ownDrives(5) && step(60, [] { return W->x > 640; }));
+            if (turn == 1) leads(*W, 1, W->x + 1);
+            const double v = W->v;
+            g_ride.start();
+            static bool turned;
+            turned = false;
+            const bool on = goesOn(60, [] { return W->x > 1200 || (turn == 2 && (turned = W->y > 150)); });  // getting past the cars and into the turn is as good
+            g_ride.print(turned ? "past them, and into the turn after all" : "along the road that goes on");
+            printf("     %.0f km/h 60 m before the turn\n", v * 3.6);
+            const bool ends = on && goesOn(150, [] { return has("You've arrived"); });
+            CHECK(on && g_ride.longest < 2 && g_ride.back < .1 && g_ride.beside < 3 && !g_ride.solid() && !g_ride.others());
+            CHECK(ends && (!turn || turned || W->reroutes));
+        });
+    }
+    // A road for both ways, 14 m wide. The driver should slow down, let the others pass and turn round where there is a gap, in one go or by backing up in between. That takes
+    // a good driver some 20 to 30 s with this traffic: a car every 8 to 10 s on each side.
+    run("own driver: the GPS line leads back the way it came, on a wide road with traffic: it turns round", [] {
+        forgetCar(), setting("hands", "1"), restart(), wheels();
+        mainRoad({{5, -300}, {5, 1200}, {2500, 1200}}, 0);
+        sideRoad({{5, 0}, {2440, 0}, {2480, 15}, {2500, 60}, {2500, 1190}}, 7);
+        W->x = 700, W->y = -3.5f, leads(*W, 2, 600), startAt(4);
+        CHECK(ownDrives(5));
+        W->x = 700, W->y = -3.5f, W->course = 0, W->v = 20, W->bend = 0;
+        for (int i = 0; i < 4; i++) joins(2, 640 - 160 * float(i), -3.5f, 20, 20);
+        for (int i = 0; i < 8; i++) joins(-2, 1000 + 190 * float(i), 3.5f, 20, 20);
+        CHECK(step(6));
+        const double v = W->v, from = T;
+        W->turnBack = true, W->patience = 2, leads(*W, 2, W->x - 5, true);
+        g_ride.start();
+        const bool round = goesOn(90, [] { return std::cos(W->course) < -.9 && W->v > 8; });
+        const double took = T - from;
+        g_ride.print("until it is on its way back"), printf("     from %.0f km/h\n", v * 3.6);
+        const bool ends = round && goesOn(150, [] { return has("You've arrived"); });
+        g_ride.print("to the pin");
+        CHECK(round && took < 40 && ends && !g_ride.solid() && !g_ride.others() && g_ride.beside < 3);
+    });
+    // The wall takes the car's lane, and there is room on the right of it. One comes up from behind in its lane, stops right behind it, and gets out to the right after a while;
+    // four others go past on the right. Whether the car backs up at once or waits: nobody may be there.
+    run("own driver: in front of a wall with others coming up from behind, it never backs into them", [] {
+        forgetCar(), setting("hands", "1"), restart(), wheels();
+        mainRoad({{-600, 0}, {3000, 0}}, 3);
+        barrier(104.8f, -2.5f, 104.8f, 4), barrier(104.8f, 4, 108, 4), barrier(108, 4, 108, -2.5f), barrier(108, -2.5f, 104.8f, -2.5f);
+        W->x = 40, startAt(4);
+        CHECK(ownDrives(5));
+        W->x = 100, W->y = 0, W->course = 0, W->v = 0, W->bend = 0, W->hardest = 0;
+        joins(1, 20, 0, 20, 20);
+        for (int i = 0; i < 4; i++) joins(1, -20 - 45 * float(i), -4.4f, 15, 15);
+        g_ride.start();
+        const bool away = goesOn(60, [] {
+            World::Car& c = W->cars[0];
+            if (T - g_ride.from > 12 && c.road && c.off > -4.4f) c.off = std::fmax(c.off - .15f, -4.4f);
+            return W->x > 125;
+        });
+        g_ride.print("until it is past the wall");
+        CHECK(away && T - g_ride.from < 45 && !g_ride.others() && W->hardest < 10 / 3.6);
+    });
+    // Every 4 s the line lies 4 m further to one side, or back. The road stays where it is.
+    run("own driver: a GPS line that jumps by a lane while it drives fast makes it neither swerve nor brake", [] {
+        forgetCar(), setting("hands", "1"), restart(), wheels();
+        mainRoad({{-1, 0}, {6000, 0}}, 0), W->wide = 8, leads(*W, 1, 1), startAt(4);
+        CHECK(ownDrives(5) && step(40, [] { return W->v > 40; }));
+        W->jumps = 4;
+        static double least, most, swerves;
+        static std::vector<double> was;
+        least = most = W->y, swerves = 0, was.clear();
+        g_ride.start();
+        goesOn(48, [] {
+            least = std::fmin(least, W->y), most = std::fmax(most, W->y), was.push_back(W->y);
+            for (size_t i = was.size() - std::min<size_t>(was.size(), 30); i < was.size(); i++) swerves = std::fmax(swerves, std::fabs(W->y - was[i]));
+            return false;
+        });
+        g_ride.print("in 12 jumps");
+        printf("     between %.1f and %.1f m to the left of the road's middle; %.1f m aside in 3 s at most\n", least, most, swerves);
+        CHECK(swerves < 4.3 && g_ride.hard < .3 && g_ride.least > 38 && g_ride.beside < .5);
+    });
+    run("it learns how a car handles while the player drives it, and while the game's driver does", [] {
+        forgetCar(), wheels(1 << kStraight, {1.6f, 18, 15, 1.4f, 4.6f, 2, 1.3f}, 30000), W->hasWp = false, W->plays = true;
+        CHECK(log(120, "from your driving") && step(170));
+        double n[7] = {};
+        CHECK(sscanf(setting("car_abcdef0123456789").c_str(), "%lf %lf %lf %lf %lf %lf %lf", n, n + 1, n + 2, n + 3, n + 4, n + 5, n + 6) == 7);
+        printf("     turns %.2f at 90 km/h (1.60), brakes %.1f (15), pulls %.2f (1.40)\n", n[2], n[5], n[6]);
+        CHECK(n[2] > 1.2 && n[2] < 2.1 && n[6] > 1);
+        W->plays = false;
+    });
+}
+
 // ---- Other ways to be loaded ---------------------------------------------------------------------------------------
 
 static bool waitLog(const char* words) {
@@ -1426,6 +2058,7 @@ int main(int argc, char** argv) {
         if (mode.empty() || mode == "calm") calm();
         if (mode.empty() || mode == "fastest") fastest();
         if (mode.empty() || mode == "trips") trips();
+        if (mode == "pilot") pilot();
     }
     printf("%s, %.0f frames a second: %d passed, %d failed\n", mode.empty() ? "cases" : mode.c_str(), g_fps, g_pass, g_fail);
     return g_fail;
